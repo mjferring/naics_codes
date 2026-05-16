@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import json
 import os
+import ssl
 import sqlite3
+import http.client
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -16,6 +18,14 @@ from business_intel.sources.spider import fetch_page, normalize_url, should_foll
 OPENAI_URL = "https://api.openai.com/v1/responses"
 DEFAULT_MODEL = os.environ.get("BUSINESS_INTEL_AI_MODEL", "gpt-4o-mini")
 MAX_PAGE_CHARS = 6500
+FETCH_ERRORS = (
+    urllib.error.URLError,
+    TimeoutError,
+    ValueError,
+    UnicodeDecodeError,
+    OSError,
+    http.client.HTTPException,
+)
 
 
 @dataclass
@@ -251,7 +261,7 @@ def fetch_page_with_scheme_fallbacks(url: str, visited: set[str], allow_insecure
             page = fetch_page(candidate, verify_tls=not allow_insecure_tls)
             visited.add(candidate)
             return page, errors
-        except (urllib.error.URLError, TimeoutError, ValueError, UnicodeDecodeError) as exc:
+        except FETCH_ERRORS as exc:
             errors.append(f"{candidate}: {short_error(exc)}")
     return None, errors
 
@@ -323,11 +333,19 @@ def extract_with_openai(company: sqlite3.Row, pages: list[AiPage], model: str) -
         method="POST",
     )
     try:
-        with urllib.request.urlopen(request, timeout=90) as response:
+        with urllib.request.urlopen(request, timeout=90, context=openai_ssl_context()) as response:
             raw = json.loads(response.read().decode("utf-8"))
     except urllib.error.HTTPError as exc:
         detail = exc.read().decode("utf-8", errors="replace")
         raise RuntimeError(f"OpenAI API request failed: {exc.code} {detail[:500]}") from exc
+    except urllib.error.URLError as exc:
+        if "CERTIFICATE_VERIFY_FAILED" in str(exc):
+            raise RuntimeError(
+                "OpenAI API TLS verification failed. On macOS Python installs, run "
+                "'/Applications/Python 3.12/Install Certificates.command' once, then retry. "
+                "If you installed Python somewhere else, run that version's Install Certificates.command."
+            ) from exc
+        raise
 
     text = response_text(raw)
     if not text:
@@ -337,6 +355,14 @@ def extract_with_openai(company: sqlite3.Row, pages: list[AiPage], model: str) -
         "input_tokens": int(usage.get("input_tokens") or 0),
         "output_tokens": int(usage.get("output_tokens") or 0),
     }
+
+
+def openai_ssl_context() -> ssl.SSLContext | None:
+    try:
+        import certifi  # type: ignore
+    except ImportError:
+        return None
+    return ssl.create_default_context(cafile=certifi.where())
 
 
 def response_text(raw: dict[str, Any]) -> str | None:
