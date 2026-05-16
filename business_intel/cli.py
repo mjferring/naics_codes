@@ -49,6 +49,11 @@ def main() -> None:
     ai_parser.add_argument("--model", default=DEFAULT_MODEL)
     ai_parser.add_argument("--verbose", action="store_true", help="Print website crawl failures while extracting.")
     ai_parser.add_argument(
+        "--allow-insecure-tls",
+        action="store_true",
+        help="Fetch website pages even when a site has a broken TLS certificate chain.",
+    )
+    ai_parser.add_argument(
         "--promote",
         action="store_true",
         help="Promote high-confidence non-conflicting AI candidates into official records.",
@@ -147,6 +152,7 @@ def main() -> None:
                     max_pages=args.max_pages,
                     promote=args.promote,
                     verbose=args.verbose,
+                    allow_insecure_tls=args.allow_insecure_tls,
                 )
             except RuntimeError as exc:
                 print(f"AI extraction failed: {exc}")
@@ -169,6 +175,7 @@ def main() -> None:
                             "max_pages": args.max_pages,
                             "model": args.model,
                             "promote": args.promote,
+                            "allow_insecure_tls": args.allow_insecure_tls,
                         }
                     ),
                     pages_seen,

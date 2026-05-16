@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import re
+import ssl
 import sqlite3
 import time
 import urllib.error
@@ -651,8 +652,8 @@ def digits_only(value: str | None) -> str:
     return "".join(ch for ch in str(value or "") if ch.isdigit())
 
 
-def fetch_page(url: str) -> Page:
-    body, final_url, content_type = fetch(url)
+def fetch_page(url: str, verify_tls: bool = True) -> Page:
+    body, final_url, content_type = fetch(url, verify_tls)
     if "text/html" not in content_type and "text/plain" not in content_type:
         raise ValueError(f"Unsupported content type: {content_type}")
     title = first_match(r"(?is)<title[^>]*>(.*?)</title>", body) or final_url
@@ -746,12 +747,13 @@ def social_finding(url: str, source_url: str) -> Finding:
     )
 
 
-def fetch(url: str) -> tuple[str, str, str]:
+def fetch(url: str, verify_tls: bool = True) -> tuple[str, str, str]:
     request = urllib.request.Request(
         url,
         headers={"User-Agent": "BusinessIntelBuilder/0.1 (+local sales research spider)"},
     )
-    response = urllib.request.urlopen(request, timeout=10)
+    context = None if verify_tls else ssl._create_unverified_context()
+    response = urllib.request.urlopen(request, timeout=10, context=context)
     with response:
         content_type = response.headers.get("content-type", "")
         final_url = response.geturl()

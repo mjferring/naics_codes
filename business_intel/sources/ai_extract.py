@@ -167,6 +167,7 @@ def ai_extract_companies(
     max_pages: int = 5,
     promote: bool = False,
     verbose: bool = False,
+    allow_insecure_tls: bool = False,
 ) -> tuple[int, int, int]:
     if not os.environ.get("OPENAI_API_KEY"):
         raise RuntimeError("OPENAI_API_KEY is required to run AI extraction")
@@ -174,13 +175,14 @@ def ai_extract_companies(
     pages_seen = 0
     candidates_added = 0
     for company_id in company_ids:
+        pages: list[AiPage] = []
         company = conn.execute("SELECT * FROM companies WHERE id = ?", (company_id,)).fetchone()
         if not company or not company["website"]:
             continue
         checked += 1
         run_id = start_run(conn, company_id, model)
         try:
-            pages, crawl_errors = collect_pages(company["website"], max_pages)
+            pages, crawl_errors = collect_pages(company["website"], max_pages, allow_insecure_tls)
             pages_seen += len(pages)
             if verbose and crawl_errors:
                 print(f"{company['id']} {company['name']}: " + "; ".join(crawl_errors[:3]))
@@ -202,12 +204,18 @@ def ai_extract_companies(
                 f"Promoted {promoted} candidates" if promote else "Stored candidates for review",
             )
         except Exception as exc:
-            finish_run(conn, run_id, "failed", 0, 0, None, None, str(exc)[:500])
+            if verbose:
+                print(f"{company['id']} {company['name']}: AI extraction failed after {len(pages)} pages: {exc}")
+            finish_run(conn, run_id, "failed", len(pages), 0, None, None, str(exc)[:500])
     conn.commit()
     return checked, pages_seen, candidates_added
 
 
-def collect_pages(seed_url: str, max_pages: int) -> tuple[list[AiPage], list[str]]:
+def collect_pages(
+    seed_url: str,
+    max_pages: int,
+    allow_insecure_tls: bool = False,
+) -> tuple[list[AiPage], list[str]]:
     seed = clean_url(seed_url)
     if not seed:
         return [], ["Website URL is empty or invalid"]
@@ -221,7 +229,7 @@ def collect_pages(seed_url: str, max_pages: int) -> tuple[list[AiPage], list[str
         if not url or url in visited:
             continue
         visited.add(url)
-        page, fetch_errors = fetch_page_with_scheme_fallbacks(url, visited)
+        page, fetch_errors = fetch_page_with_scheme_fallbacks(url, visited, allow_insecure_tls)
         if not page:
             errors.append("; ".join(fetch_errors))
             continue
@@ -234,13 +242,13 @@ def collect_pages(seed_url: str, max_pages: int) -> tuple[list[AiPage], list[str
     return pages, errors
 
 
-def fetch_page_with_scheme_fallbacks(url: str, visited: set[str]):
+def fetch_page_with_scheme_fallbacks(url: str, visited: set[str], allow_insecure_tls: bool):
     errors = []
     for candidate in scheme_candidates(url):
         if candidate in visited and candidate != url:
             continue
         try:
-            page = fetch_page(candidate)
+            page = fetch_page(candidate, verify_tls=not allow_insecure_tls)
             visited.add(candidate)
             return page, errors
         except (urllib.error.URLError, TimeoutError, ValueError, UnicodeDecodeError) as exc:
