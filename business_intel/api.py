@@ -137,6 +137,24 @@ def company_detail(conn: sqlite3.Connection, company_id: int) -> dict:
         """,
         (company_id,),
     ).fetchall()
+    ai_runs = conn.execute(
+        """
+        SELECT * FROM ai_extraction_runs
+        WHERE company_id = ?
+        ORDER BY started_at DESC
+        LIMIT 10
+        """,
+        (company_id,),
+    ).fetchall()
+    ai_candidates = conn.execute(
+        """
+        SELECT * FROM ai_field_candidates
+        WHERE company_id = ?
+        ORDER BY created_at DESC, confidence DESC
+        LIMIT 200
+        """,
+        (company_id,),
+    ).fetchall()
     return {
         "company": dict(company),
         "naics": rows_to_dicts(naics),
@@ -150,6 +168,8 @@ def company_detail(conn: sqlite3.Connection, company_id: int) -> dict:
         "observations": rows_to_dicts(observations),
         "intelligence": rows_to_dicts(intelligence),
         "spider_runs": rows_to_dicts(spider_runs),
+        "ai_runs": rows_to_dicts(ai_runs),
+        "ai_candidates": rows_to_dicts(ai_candidates),
     }
 
 

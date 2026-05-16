@@ -8,6 +8,7 @@ from pathlib import Path
 from business_intel.db import connect, init_db, rows_to_dicts
 from business_intel.quality import rescore_all
 from business_intel.server import serve
+from business_intel.sources.ai_extract import DEFAULT_MODEL, ai_extract_companies
 from business_intel.sources.csv_import import import_csv
 from business_intel.sources.sec_edgar import enrich_from_edgar, load_company_tickers
 from business_intel.sources.spider import spider_companies
@@ -39,6 +40,18 @@ def main() -> None:
     edgar_parser.add_argument("--naics")
     edgar_parser.add_argument("--state")
     edgar_parser.add_argument("--limit", type=int, default=200)
+
+    ai_parser = sub.add_parser("ai-extract")
+    ai_parser.add_argument("--naics")
+    ai_parser.add_argument("--state")
+    ai_parser.add_argument("--limit", type=int, default=10)
+    ai_parser.add_argument("--max-pages", type=int, default=5)
+    ai_parser.add_argument("--model", default=DEFAULT_MODEL)
+    ai_parser.add_argument(
+        "--promote",
+        action="store_true",
+        help="Promote high-confidence non-conflicting AI candidates into official records.",
+    )
 
     sub.add_parser("score")
 
@@ -123,6 +136,50 @@ def main() -> None:
                 return
             seen, added = enrich_from_edgar(conn, company_ids, tickers)
             print(f"EDGAR enrichment completed: checked {seen} companies, added {added} intel items")
+        elif args.command == "ai-extract":
+            company_ids = select_company_ids(conn, args.naics, args.state, args.limit)
+            try:
+                checked, pages_seen, candidates_added = ai_extract_companies(
+                    conn,
+                    company_ids,
+                    model=args.model,
+                    max_pages=args.max_pages,
+                    promote=args.promote,
+                )
+            except RuntimeError as exc:
+                print(f"AI extraction failed: {exc}")
+                return
+            conn.execute(
+                """
+                INSERT INTO enrichment_jobs (
+                    connector, status, filters_json, finished_at, records_seen, records_changed, message
+                )
+                VALUES (?, ?, ?, CURRENT_TIMESTAMP, ?, ?, ?)
+                """,
+                (
+                    "ai_website_extraction",
+                    "completed",
+                    json.dumps(
+                        {
+                            "naics": args.naics,
+                            "state": args.state,
+                            "limit": args.limit,
+                            "max_pages": args.max_pages,
+                            "model": args.model,
+                            "promote": args.promote,
+                        }
+                    ),
+                    pages_seen,
+                    candidates_added,
+                    f"AI extraction checked {checked} companies",
+                ),
+            )
+            conn.commit()
+            print(
+                "AI extraction completed: "
+                f"checked {checked} companies, read {pages_seen} pages, "
+                f"stored {candidates_added} candidates"
+            )
         elif args.command == "score":
             count = rescore_all(conn)
             print(f"Rescored {count} companies")

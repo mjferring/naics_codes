@@ -22,6 +22,7 @@ python3 -m business_intel.cli init
 python3 -m business_intel.cli import-csv data/sample_companies.csv
 python3 -m business_intel.cli enrich --limit 100
 python3 -m business_intel.cli spider --limit 25 --max-pages 8
+python3 -m business_intel.cli ai-extract --limit 10 --max-pages 5
 python3 -m business_intel.cli serve
 ```
 
@@ -64,10 +65,35 @@ python3 -m business_intel.cli init
 python3 -m business_intel.cli import-csv path/to/companies.csv
 python3 -m business_intel.cli enrich --naics 541511 --state TX --limit 250
 python3 -m business_intel.cli spider --naics 541511 --state TX --limit 50 --max-pages 10
+python3 -m business_intel.cli ai-extract --naics 541511 --state TX --limit 10 --max-pages 5
 python3 -m business_intel.cli score
 python3 -m business_intel.cli serve --host 127.0.0.1 --port 8765
 python3 -m business_intel.cli export-csv exports/companies.csv
 ```
+
+## AI Website Extraction
+
+The optional AI extractor reviews company-owned website pages and stores source-backed candidate fields before they become official record data.
+
+Set an API key before running it:
+
+```bash
+export OPENAI_API_KEY=your_api_key
+```
+
+Run extraction:
+
+```bash
+python3 -m business_intel.cli ai-extract --limit 10 --max-pages 5
+```
+
+By default, AI output is stored in `ai_field_candidates` for review and shown on the company profile page. To promote high-confidence, non-conflicting candidates into the official tables, pass `--promote`:
+
+```bash
+python3 -m business_intel.cli ai-extract --limit 10 --max-pages 5 --promote
+```
+
+The model defaults to `gpt-4o-mini`. Override it with `--model` or `BUSINESS_INTEL_AI_MODEL`.
 
 ## Company Spider
 

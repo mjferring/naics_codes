@@ -197,6 +197,17 @@ function renderProfile(data) {
     </div>
   `).join("") || '<div class="subtle">No field-level verification has run yet.</div>';
 
+  $("aiCandidates").innerHTML = (data.ai_candidates || []).map((item) => `
+    <div class="observation">
+      <strong>${text(item.candidate_type)}.${text(item.field_name)}</strong>: ${text(item.field_value)}
+      <div class="subtle">
+        ${text(item.recommendation)} · ${text(item.status)} · confidence ${text(item.confidence)} · ${text(item.created_at)}
+      </div>
+      ${item.evidence ? `<div>${text(item.evidence)}</div>` : ""}
+      ${item.source_url ? `<a href="${urlAttr(item.source_url)}" target="_blank" rel="noreferrer">Open source</a>` : ""}
+    </div>
+  `).join("") || '<div class="subtle">No AI extraction candidates yet.</div>';
+
   $("officialSources").innerHTML = (data.official_sources || []).map((item) => `
     <div class="observation">
       <strong>${text(item.table_name)}.${text(item.field_name)}</strong>: ${text(item.field_value)}
@@ -265,6 +276,16 @@ function renderProfile(data) {
       ${run.message ? `<div>${text(run.message)}</div>` : ""}
     </div>
   `).join("") || '<div class="subtle">The spider has not run for this company yet.</div>';
+
+  $("aiRuns").innerHTML = (data.ai_runs || []).map((run) => `
+    <div class="observation">
+      <strong>${text(run.status)}</strong>
+      <div class="subtle">
+        ${text(run.model)} · ${text(run.started_at)} · pages ${text(run.pages_seen)} · candidates ${text(run.candidates_added)}
+      </div>
+      ${run.message ? `<div>${text(run.message)}</div>` : ""}
+    </div>
+  `).join("") || '<div class="subtle">AI extraction has not run for this company yet.</div>';
 
   $("observations").innerHTML = data.observations.slice(0, 80).map((item) => `
     <div class="observation">

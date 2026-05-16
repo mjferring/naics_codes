@@ -1,0 +1,494 @@
+from __future__ import annotations
+
+import json
+import os
+import sqlite3
+import urllib.error
+import urllib.parse
+import urllib.request
+from dataclasses import dataclass
+from typing import Any
+
+from business_intel.db import clean_url, empty_to_none, promote_company_field, upsert_executive_person
+from business_intel.quality import score_company, score_marketing_readiness
+from business_intel.sources.spider import fetch_page, normalize_url, should_follow
+
+OPENAI_URL = "https://api.openai.com/v1/responses"
+DEFAULT_MODEL = os.environ.get("BUSINESS_INTEL_AI_MODEL", "gpt-4o-mini")
+MAX_PAGE_CHARS = 6500
+
+
+@dataclass
+class AiPage:
+    url: str
+    title: str
+    text: str
+
+
+EXTRACTION_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "additionalProperties": False,
+    "required": ["company_fields", "locations", "executives", "intel", "conflicts", "notes"],
+    "properties": {
+        "company_fields": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "additionalProperties": False,
+                "required": ["field", "value", "confidence", "source_url", "evidence", "recommendation"],
+                "properties": {
+                    "field": {
+                        "type": "string",
+                        "enum": ["website", "phone", "email", "linkedin_url", "primary_naics", "naics_title"],
+                    },
+                    "value": {"type": "string"},
+                    "confidence": {"type": "number"},
+                    "source_url": {"type": "string"},
+                    "evidence": {"type": "string"},
+                    "recommendation": {"type": "string", "enum": ["promote", "review", "ignore"]},
+                },
+            },
+        },
+        "locations": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "additionalProperties": False,
+                "required": [
+                    "street",
+                    "city",
+                    "state",
+                    "postal_code",
+                    "country",
+                    "confidence",
+                    "source_url",
+                    "evidence",
+                    "recommendation",
+                ],
+                "properties": {
+                    "street": {"type": "string"},
+                    "city": {"type": "string"},
+                    "state": {"type": "string"},
+                    "postal_code": {"type": "string"},
+                    "country": {"type": "string"},
+                    "confidence": {"type": "number"},
+                    "source_url": {"type": "string"},
+                    "evidence": {"type": "string"},
+                    "recommendation": {"type": "string", "enum": ["promote", "review", "ignore"]},
+                },
+            },
+        },
+        "executives": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "additionalProperties": False,
+                "required": [
+                    "first_name",
+                    "last_name",
+                    "title",
+                    "email",
+                    "direct_phone",
+                    "linkedin_url",
+                    "confidence",
+                    "source_url",
+                    "evidence",
+                    "recommendation",
+                ],
+                "properties": {
+                    "first_name": {"type": "string"},
+                    "last_name": {"type": "string"},
+                    "title": {"type": "string"},
+                    "email": {"type": "string"},
+                    "direct_phone": {"type": "string"},
+                    "linkedin_url": {"type": "string"},
+                    "confidence": {"type": "number"},
+                    "source_url": {"type": "string"},
+                    "evidence": {"type": "string"},
+                    "recommendation": {"type": "string", "enum": ["promote", "review", "ignore"]},
+                },
+            },
+        },
+        "intel": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "additionalProperties": False,
+                "required": [
+                    "intel_type",
+                    "title",
+                    "summary",
+                    "relevance_score",
+                    "confidence",
+                    "source_url",
+                    "sales_use",
+                    "recommendation",
+                ],
+                "properties": {
+                    "intel_type": {
+                        "type": "string",
+                        "enum": ["buying_signal", "news", "hiring", "customer_signal", "social", "company_page"],
+                    },
+                    "title": {"type": "string"},
+                    "summary": {"type": "string"},
+                    "relevance_score": {"type": "number"},
+                    "confidence": {"type": "number"},
+                    "source_url": {"type": "string"},
+                    "sales_use": {"type": "string"},
+                    "recommendation": {"type": "string", "enum": ["promote", "review", "ignore"]},
+                },
+            },
+        },
+        "conflicts": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "additionalProperties": False,
+                "required": ["field", "existing_value", "candidate_value", "reason", "source_url"],
+                "properties": {
+                    "field": {"type": "string"},
+                    "existing_value": {"type": "string"},
+                    "candidate_value": {"type": "string"},
+                    "reason": {"type": "string"},
+                    "source_url": {"type": "string"},
+                },
+            },
+        },
+        "notes": {"type": "string"},
+    },
+}
+
+
+def ai_extract_companies(
+    conn: sqlite3.Connection,
+    company_ids: list[int],
+    *,
+    model: str = DEFAULT_MODEL,
+    max_pages: int = 5,
+    promote: bool = False,
+) -> tuple[int, int, int]:
+    if not os.environ.get("OPENAI_API_KEY"):
+        raise RuntimeError("OPENAI_API_KEY is required to run AI extraction")
+    checked = 0
+    pages_seen = 0
+    candidates_added = 0
+    for company_id in company_ids:
+        company = conn.execute("SELECT * FROM companies WHERE id = ?", (company_id,)).fetchone()
+        if not company or not company["website"]:
+            continue
+        checked += 1
+        run_id = start_run(conn, company_id, model)
+        try:
+            pages = collect_pages(company["website"], max_pages)
+            pages_seen += len(pages)
+            extraction, usage = extract_with_openai(company, pages, model)
+            added = store_candidates(conn, run_id, company_id, extraction)
+            candidates_added += added
+            promoted = promote_candidates(conn, company_id, extraction) if promote else 0
+            finish_run(
+                conn,
+                run_id,
+                "completed",
+                len(pages),
+                added,
+                usage.get("input_tokens"),
+                usage.get("output_tokens"),
+                f"Promoted {promoted} candidates" if promote else "Stored candidates for review",
+            )
+        except Exception as exc:
+            finish_run(conn, run_id, "failed", 0, 0, None, None, str(exc)[:500])
+    conn.commit()
+    return checked, pages_seen, candidates_added
+
+
+def collect_pages(seed_url: str, max_pages: int) -> list[AiPage]:
+    seed = clean_url(seed_url)
+    if not seed:
+        return []
+    base_host = urllib.parse.urlparse(seed).netloc.lower().removeprefix("www.")
+    queue = [seed]
+    visited: set[str] = set()
+    pages: list[AiPage] = []
+    while queue and len(pages) < max_pages:
+        url = normalize_url(queue.pop(0))
+        if not url or url in visited:
+            continue
+        visited.add(url)
+        try:
+            page = fetch_page(url)
+        except (urllib.error.URLError, TimeoutError, ValueError, UnicodeDecodeError):
+            continue
+        pages.append(AiPage(page.url, page.title, page.text[:MAX_PAGE_CHARS]))
+        for link in page.links:
+            parsed = urllib.parse.urlparse(link)
+            host = parsed.netloc.lower().removeprefix("www.")
+            if host == base_host and link not in visited and should_follow(link):
+                queue.append(link)
+    return pages
+
+
+def extract_with_openai(company: sqlite3.Row, pages: list[AiPage], model: str) -> tuple[dict[str, Any], dict[str, int]]:
+    api_key = os.environ.get("OPENAI_API_KEY")
+    if not api_key:
+        raise RuntimeError("OPENAI_API_KEY is required to run AI extraction")
+    if not pages:
+        raise RuntimeError("No website pages were available for AI extraction")
+
+    payload = {
+        "model": model,
+        "instructions": (
+            "Extract source-backed business data from company-owned website text. "
+            "Return only facts explicitly supported by the supplied pages. "
+            "Use empty strings for unknown optional values. "
+            "Mark recommendation as promote only when confidence is at least 0.85 and the value does not conflict with existing data. "
+            "Mark conflicts when page evidence disagrees with existing company data."
+        ),
+        "input": json.dumps(
+            {
+                "company": {
+                    "id": company["id"],
+                    "name": company["name"],
+                    "website": company["website"],
+                    "phone": company["phone"],
+                    "email": company["email"],
+                    "linkedin_url": company["linkedin_url"],
+                    "primary_naics": company["primary_naics"],
+                    "naics_title": company["naics_title"],
+                },
+                "pages": [page.__dict__ for page in pages],
+            },
+            ensure_ascii=False,
+        ),
+        "text": {
+            "format": {
+                "type": "json_schema",
+                "name": "business_website_extraction",
+                "strict": True,
+                "schema": EXTRACTION_SCHEMA,
+            }
+        },
+        "max_output_tokens": 4000,
+    }
+    request = urllib.request.Request(
+        OPENAI_URL,
+        data=json.dumps(payload).encode("utf-8"),
+        headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=90) as response:
+            raw = json.loads(response.read().decode("utf-8"))
+    except urllib.error.HTTPError as exc:
+        detail = exc.read().decode("utf-8", errors="replace")
+        raise RuntimeError(f"OpenAI API request failed: {exc.code} {detail[:500]}") from exc
+
+    text = response_text(raw)
+    if not text:
+        raise RuntimeError("OpenAI response did not include output text")
+    usage = raw.get("usage") or {}
+    return json.loads(text), {
+        "input_tokens": int(usage.get("input_tokens") or 0),
+        "output_tokens": int(usage.get("output_tokens") or 0),
+    }
+
+
+def response_text(raw: dict[str, Any]) -> str | None:
+    if raw.get("output_text"):
+        return raw["output_text"]
+    for item in raw.get("output", []):
+        for content in item.get("content", []):
+            if content.get("type") in ("output_text", "text") and content.get("text"):
+                return content["text"]
+    return None
+
+
+def store_candidates(conn: sqlite3.Connection, run_id: int, company_id: int, extraction: dict[str, Any]) -> int:
+    added = 0
+    for item in extraction.get("company_fields", []):
+        added += add_candidate(
+            conn,
+            run_id,
+            company_id,
+            "company_field",
+            item.get("field", ""),
+            item.get("value", ""),
+            item.get("confidence", 0),
+            item.get("source_url", ""),
+            item.get("evidence", ""),
+            item.get("recommendation", "review"),
+        )
+    for item in extraction.get("locations", []):
+        added += add_candidate(conn, run_id, company_id, "location", "address", json.dumps(item), item.get("confidence", 0), item.get("source_url", ""), item.get("evidence", ""), item.get("recommendation", "review"))
+    for item in extraction.get("executives", []):
+        added += add_candidate(conn, run_id, company_id, "executive", "person", json.dumps(item), item.get("confidence", 0), item.get("source_url", ""), item.get("evidence", ""), item.get("recommendation", "review"))
+    for item in extraction.get("intel", []):
+        added += add_candidate(conn, run_id, company_id, "intel", item.get("intel_type", "company_page"), json.dumps(item), item.get("confidence", 0), item.get("source_url", ""), item.get("summary", ""), item.get("recommendation", "review"))
+    for item in extraction.get("conflicts", []):
+        added += add_candidate(conn, run_id, company_id, "conflict", item.get("field", ""), json.dumps(item), 0.0, item.get("source_url", ""), item.get("reason", ""), "review")
+    return added
+
+
+def add_candidate(
+    conn: sqlite3.Connection,
+    run_id: int,
+    company_id: int,
+    candidate_type: str,
+    field_name: str,
+    field_value: str,
+    confidence: float,
+    source_url: str,
+    evidence: str,
+    recommendation: str,
+) -> int:
+    cursor = conn.execute(
+        """
+        INSERT INTO ai_field_candidates (
+            run_id, company_id, candidate_type, field_name, field_value,
+            confidence, source_url, evidence, recommendation
+        )
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        (
+            run_id,
+            company_id,
+            candidate_type,
+            field_name,
+            field_value,
+            float(confidence or 0),
+            empty_to_none(source_url),
+            empty_to_none(evidence),
+            recommendation if recommendation in {"promote", "review", "ignore"} else "review",
+        ),
+    )
+    return cursor.rowcount
+
+
+def promote_candidates(conn: sqlite3.Connection, company_id: int, extraction: dict[str, Any]) -> int:
+    promoted = 0
+    for item in extraction.get("company_fields", []):
+        if item.get("recommendation") != "promote" or float(item.get("confidence") or 0) < 0.85:
+            continue
+        field = item.get("field")
+        value = item.get("value")
+        if field in {"website", "phone", "email", "linkedin_url", "primary_naics", "naics_title"} and value:
+            if field in {"website", "linkedin_url"}:
+                value = clean_url(value)
+            promoted += int(promote_company_field(conn, company_id, field, value, float(item["confidence"]), "ai_website_extraction", item.get("source_url")))
+
+    for item in extraction.get("locations", []):
+        if item.get("recommendation") != "promote" or float(item.get("confidence") or 0) < 0.85:
+            continue
+        if not (item.get("city") and item.get("state")):
+            continue
+        conn.execute(
+            """
+            INSERT INTO locations (
+                company_id, street, city, state, postal_code, country,
+                confidence, source
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                company_id,
+                empty_to_none(item.get("street")),
+                empty_to_none(item.get("city")),
+                empty_to_none(item.get("state")),
+                empty_to_none(item.get("postal_code")),
+                empty_to_none(item.get("country")) or "US",
+                float(item.get("confidence") or 0.85),
+                "ai_website_extraction",
+            ),
+        )
+        promoted += 1
+
+    for item in extraction.get("executives", []):
+        if item.get("recommendation") != "promote" or float(item.get("confidence") or 0) < 0.85:
+            continue
+        first = item.get("first_name")
+        last = item.get("last_name")
+        if first and last:
+            upsert_executive_person(
+                conn,
+                company_id,
+                first,
+                last,
+                item.get("title"),
+                item.get("email"),
+                item.get("direct_phone"),
+                item.get("linkedin_url"),
+                float(item.get("confidence") or 0.85),
+                "ai_website_extraction",
+                item.get("source_url"),
+            )
+            promoted += 1
+
+    for item in extraction.get("intel", []):
+        if item.get("recommendation") == "ignore":
+            continue
+        cursor = conn.execute(
+            """
+            INSERT OR IGNORE INTO company_intel (
+                company_id, intel_type, title, summary, url, source, source_url,
+                relevance_score, confidence, sales_use
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                company_id,
+                item.get("intel_type") or "company_page",
+                (item.get("title") or "AI website finding")[:300],
+                (item.get("summary") or "")[:1000],
+                item.get("source_url"),
+                "ai_website_extraction",
+                item.get("source_url"),
+                float(item.get("relevance_score") or 0),
+                float(item.get("confidence") or 0.7),
+                item.get("sales_use") or "Review for sales context.",
+            ),
+        )
+        promoted += cursor.rowcount
+
+    score, score_grade = score_company(conn, company_id)
+    marketing_score, marketing_grade = score_marketing_readiness(conn, company_id)
+    conn.execute(
+        """
+        UPDATE companies
+        SET quality_score = ?, quality_grade = ?,
+            marketing_score = ?, marketing_grade = ?,
+            updated_at = CURRENT_TIMESTAMP
+        WHERE id = ?
+        """,
+        (score, score_grade, marketing_score, marketing_grade, company_id),
+    )
+    return promoted
+
+
+def start_run(conn: sqlite3.Connection, company_id: int, model: str) -> int:
+    cursor = conn.execute(
+        "INSERT INTO ai_extraction_runs (company_id, model, status) VALUES (?, ?, ?)",
+        (company_id, model, "running"),
+    )
+    conn.commit()
+    return int(cursor.lastrowid)
+
+
+def finish_run(
+    conn: sqlite3.Connection,
+    run_id: int,
+    status: str,
+    pages_seen: int,
+    candidates_added: int,
+    input_tokens: int | None,
+    output_tokens: int | None,
+    message: str | None,
+) -> None:
+    conn.execute(
+        """
+        UPDATE ai_extraction_runs
+        SET status = ?, pages_seen = ?, candidates_added = ?,
+            input_tokens = ?, output_tokens = ?, message = ?, finished_at = CURRENT_TIMESTAMP
+        WHERE id = ?
+        """,
+        (status, pages_seen, candidates_added, input_tokens, output_tokens, message, run_id),
+    )
+    conn.commit()

@@ -209,6 +209,35 @@ def init_db(conn: sqlite3.Connection) -> None:
             PRIMARY KEY(company_id, table_name, field_name)
         );
 
+        CREATE TABLE IF NOT EXISTS ai_extraction_runs (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            company_id INTEGER REFERENCES companies(id) ON DELETE CASCADE,
+            model TEXT NOT NULL,
+            status TEXT NOT NULL,
+            started_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            finished_at TEXT,
+            pages_seen INTEGER NOT NULL DEFAULT 0,
+            candidates_added INTEGER NOT NULL DEFAULT 0,
+            input_tokens INTEGER,
+            output_tokens INTEGER,
+            message TEXT
+        );
+
+        CREATE TABLE IF NOT EXISTS ai_field_candidates (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            run_id INTEGER NOT NULL REFERENCES ai_extraction_runs(id) ON DELETE CASCADE,
+            company_id INTEGER NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+            candidate_type TEXT NOT NULL,
+            field_name TEXT NOT NULL,
+            field_value TEXT,
+            confidence REAL NOT NULL DEFAULT 0,
+            source_url TEXT,
+            evidence TEXT,
+            recommendation TEXT NOT NULL DEFAULT 'review',
+            status TEXT NOT NULL DEFAULT 'pending',
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+        );
+
         """
     )
     ensure_columns(
