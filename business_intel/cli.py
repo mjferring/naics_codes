@@ -13,6 +13,7 @@ from business_intel.sources.csv_import import import_csv
 from business_intel.sources.sec_edgar import enrich_from_edgar, load_company_tickers
 from business_intel.sources.spider import spider_companies
 from business_intel.sources.website import enrich_from_websites
+from business_intel.sources.website_discovery import DEFAULT_DISCOVERY_MODEL, discover_websites
 
 
 def main() -> None:
@@ -58,6 +59,18 @@ def main() -> None:
         action="store_true",
         help="Promote high-confidence non-conflicting AI candidates into official records.",
     )
+
+    discover_parser = sub.add_parser("website-discover")
+    discover_parser.add_argument("--naics")
+    discover_parser.add_argument("--state")
+    discover_parser.add_argument("--limit", type=int)
+    discover_parser.add_argument("--include-existing", action="store_true", help="Also check companies that already have a website.")
+    discover_parser.add_argument("--no-search-web", action="store_true", help="Use name-derived domain guesses only; do not query web search.")
+    discover_parser.add_argument("--use-ai", action="store_true", help="Use OpenAI to rank verified website candidates.")
+    discover_parser.add_argument("--model", default=DEFAULT_DISCOVERY_MODEL)
+    discover_parser.add_argument("--verbose", action="store_true")
+    discover_parser.add_argument("--allow-insecure-tls", action="store_true")
+    discover_parser.add_argument("--promote", action="store_true", help="Promote high-confidence website candidates.")
 
     sub.add_parser("score")
 
@@ -189,6 +202,61 @@ def main() -> None:
                 f"checked {checked} companies, read {pages_seen} pages, "
                 f"stored {candidates_added} candidates"
             )
+        elif args.command == "website-discover":
+            company_ids = select_company_ids_for_discovery(
+                conn,
+                args.naics,
+                args.state,
+                args.limit,
+                args.include_existing,
+            )
+            try:
+                checked, stored, promoted = discover_websites(
+                    conn,
+                    company_ids,
+                    search_web=not args.no_search_web,
+                    use_ai=args.use_ai,
+                    promote=args.promote,
+                    allow_insecure_tls=args.allow_insecure_tls,
+                    verbose=args.verbose,
+                    model=args.model,
+                )
+            except RuntimeError as exc:
+                print(f"Website discovery failed: {exc}")
+                return
+            conn.execute(
+                """
+                INSERT INTO enrichment_jobs (
+                    connector, status, filters_json, finished_at, records_seen, records_changed, message
+                )
+                VALUES (?, ?, ?, CURRENT_TIMESTAMP, ?, ?, ?)
+                """,
+                (
+                    "website_discovery",
+                    "completed",
+                    json.dumps(
+                        {
+                            "naics": args.naics,
+                            "state": args.state,
+                            "limit": args.limit,
+                            "include_existing": args.include_existing,
+                            "search_web": not args.no_search_web,
+                            "use_ai": args.use_ai,
+                            "model": args.model,
+                            "promote": args.promote,
+                            "allow_insecure_tls": args.allow_insecure_tls,
+                        }
+                    ),
+                    checked,
+                    stored,
+                    f"Promoted {promoted} website candidates",
+                ),
+            )
+            conn.commit()
+            print(
+                "Website discovery completed: "
+                f"checked {checked} companies, stored {stored} candidates, promoted {promoted}"
+            )
         elif args.command == "score":
             count = rescore_all(conn)
             print(f"Rescored {count} companies")
@@ -227,6 +295,34 @@ def select_company_ids(conn, naics: str | None, state: str | None, limit: int) -
     rows = conn.execute(
         f"SELECT id FROM company_search WHERE {' AND '.join(where)} ORDER BY quality_score ASC LIMIT ?",
         (*params, limit),
+    ).fetchall()
+    return [int(row["id"]) for row in rows]
+
+
+def select_company_ids_for_discovery(
+    conn,
+    naics: str | None,
+    state: str | None,
+    limit: int | None,
+    include_existing: bool,
+) -> list[int]:
+    where: list[str] = []
+    params: list[str] = []
+    if not include_existing:
+        where.append("website IS NULL")
+    if naics:
+        where.append("primary_naics LIKE ?")
+        params.append(f"{naics}%")
+    if state:
+        where.append("state = ?")
+        params.append(state.upper())
+    where_sql = "WHERE " + " AND ".join(where) if where else ""
+    limit_sql = "LIMIT ?" if limit else ""
+    if limit:
+        params.append(str(limit))
+    rows = conn.execute(
+        f"SELECT id FROM company_search {where_sql} ORDER BY quality_score ASC, name COLLATE NOCASE {limit_sql}",
+        params,
     ).fetchall()
     return [int(row["id"]) for row in rows]
 

@@ -22,6 +22,7 @@ python3 -m business_intel.cli init
 python3 -m business_intel.cli import-csv data/sample_companies.csv
 python3 -m business_intel.cli enrich --limit 100
 python3 -m business_intel.cli spider --limit 25 --max-pages 8
+python3 -m business_intel.cli website-discover --state IA --include-existing --limit 25
 python3 -m business_intel.cli ai-extract --limit 10 --max-pages 5
 python3 -m business_intel.cli serve
 ```
@@ -65,11 +66,43 @@ python3 -m business_intel.cli init
 python3 -m business_intel.cli import-csv path/to/companies.csv
 python3 -m business_intel.cli enrich --naics 541511 --state TX --limit 250
 python3 -m business_intel.cli spider --naics 541511 --state TX --limit 50 --max-pages 10
+python3 -m business_intel.cli website-discover --state IA --include-existing --limit 100
 python3 -m business_intel.cli ai-extract --naics 541511 --state TX --limit 10 --max-pages 5
 python3 -m business_intel.cli score
 python3 -m business_intel.cli serve --host 127.0.0.1 --port 8765
 python3 -m business_intel.cli export-csv exports/companies.csv
 ```
+
+## Website Discovery
+
+Use website discovery when imported website values are missing, stale, or clearly wrong. The command builds candidate domains from the company name, optionally queries web search, verifies reachable home pages, scores page/title/name/location similarity, and stores the best candidates in `ai_field_candidates`.
+
+Check Iowa companies that are missing websites:
+
+```bash
+python3 -m business_intel.cli website-discover --state IA --limit 100 --verbose
+```
+
+Also review companies that already have website values:
+
+```bash
+python3 -m business_intel.cli website-discover --state IA --include-existing --limit 319 --verbose
+```
+
+Use OpenAI to rank verified candidates:
+
+```bash
+export OPENAI_API_KEY=your_api_key
+python3 -m business_intel.cli website-discover --state IA --include-existing --limit 319 --use-ai --verbose
+```
+
+Promote high-confidence candidates into official company records:
+
+```bash
+python3 -m business_intel.cli website-discover --state IA --include-existing --limit 319 --use-ai --promote --verbose
+```
+
+If small-business websites have broken TLS certificate chains, add `--allow-insecure-tls`.
 
 ## AI Website Extraction
 
