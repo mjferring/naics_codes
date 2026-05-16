@@ -268,11 +268,24 @@ def fetch_page_with_scheme_fallbacks(url: str, visited: set[str], allow_insecure
 
 def scheme_candidates(url: str) -> list[str]:
     parsed = urllib.parse.urlparse(url)
-    if parsed.scheme == "http":
-        return [urllib.parse.urlunparse(parsed._replace(scheme="https")), url]
-    if parsed.scheme == "https":
-        return [url, urllib.parse.urlunparse(parsed._replace(scheme="http"))]
-    return [url]
+    if parsed.scheme not in ("http", "https"):
+        return [url]
+
+    host = parsed.netloc
+    host_variants = [host]
+    if host.lower().startswith("www."):
+        host_variants.append(host[4:])
+    else:
+        host_variants.append(f"www.{host}")
+
+    scheme_variants = ["https", "http"] if parsed.scheme == "http" else ["https", "http"]
+    candidates = []
+    for scheme in scheme_variants:
+        for host_variant in host_variants:
+            candidate = urllib.parse.urlunparse(parsed._replace(scheme=scheme, netloc=host_variant))
+            if candidate not in candidates:
+                candidates.append(candidate)
+    return candidates
 
 
 def short_error(exc: Exception) -> str:

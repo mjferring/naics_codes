@@ -750,7 +750,11 @@ def social_finding(url: str, source_url: str) -> Finding:
 def fetch(url: str, verify_tls: bool = True) -> tuple[str, str, str]:
     request = urllib.request.Request(
         url,
-        headers={"User-Agent": "BusinessIntelBuilder/0.1 (+local sales research spider)"},
+        headers={
+            "User-Agent": "Mozilla/5.0 (compatible; BusinessIntelBuilder/0.1; +local sales research tool)",
+            "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,text/plain;q=0.8,*/*;q=0.5",
+            "Accept-Language": "en-US,en;q=0.9",
+        },
     )
     context = None if verify_tls else ssl._create_unverified_context()
     response = urllib.request.urlopen(request, timeout=10, context=context)
