@@ -166,6 +166,7 @@ def ai_extract_companies(
     model: str = DEFAULT_MODEL,
     max_pages: int = 5,
     promote: bool = False,
+    verbose: bool = False,
 ) -> tuple[int, int, int]:
     if not os.environ.get("OPENAI_API_KEY"):
         raise RuntimeError("OPENAI_API_KEY is required to run AI extraction")
@@ -179,8 +180,13 @@ def ai_extract_companies(
         checked += 1
         run_id = start_run(conn, company_id, model)
         try:
-            pages = collect_pages(company["website"], max_pages)
+            pages, crawl_errors = collect_pages(company["website"], max_pages)
             pages_seen += len(pages)
+            if verbose and crawl_errors:
+                print(f"{company['id']} {company['name']}: " + "; ".join(crawl_errors[:3]))
+            if not pages:
+                finish_run(conn, run_id, "skipped", 0, 0, None, None, "No website pages could be fetched")
+                continue
             extraction, usage = extract_with_openai(company, pages, model)
             added = store_candidates(conn, run_id, company_id, extraction)
             candidates_added += added
@@ -201,14 +207,15 @@ def ai_extract_companies(
     return checked, pages_seen, candidates_added
 
 
-def collect_pages(seed_url: str, max_pages: int) -> list[AiPage]:
+def collect_pages(seed_url: str, max_pages: int) -> tuple[list[AiPage], list[str]]:
     seed = clean_url(seed_url)
     if not seed:
-        return []
+        return [], ["Website URL is empty or invalid"]
     base_host = urllib.parse.urlparse(seed).netloc.lower().removeprefix("www.")
     queue = [seed]
     visited: set[str] = set()
     pages: list[AiPage] = []
+    errors: list[str] = []
     while queue and len(pages) < max_pages:
         url = normalize_url(queue.pop(0))
         if not url or url in visited:
@@ -216,15 +223,41 @@ def collect_pages(seed_url: str, max_pages: int) -> list[AiPage]:
         visited.add(url)
         try:
             page = fetch_page(url)
-        except (urllib.error.URLError, TimeoutError, ValueError, UnicodeDecodeError):
-            continue
+        except (urllib.error.URLError, TimeoutError, ValueError, UnicodeDecodeError) as exc:
+            fallback = http_fallback(url)
+            if fallback and fallback not in visited:
+                try:
+                    page = fetch_page(fallback)
+                    visited.add(fallback)
+                except (urllib.error.URLError, TimeoutError, ValueError, UnicodeDecodeError) as fallback_exc:
+                    errors.append(f"{url}: {short_error(exc)}; {fallback}: {short_error(fallback_exc)}")
+                    continue
+            else:
+                errors.append(f"{url}: {short_error(exc)}")
+                continue
         pages.append(AiPage(page.url, page.title, page.text[:MAX_PAGE_CHARS]))
         for link in page.links:
             parsed = urllib.parse.urlparse(link)
             host = parsed.netloc.lower().removeprefix("www.")
             if host == base_host and link not in visited and should_follow(link):
                 queue.append(link)
-    return pages
+    return pages, errors
+
+
+def http_fallback(url: str) -> str | None:
+    parsed = urllib.parse.urlparse(url)
+    if parsed.scheme != "https":
+        return None
+    return urllib.parse.urlunparse(parsed._replace(scheme="http"))
+
+
+def short_error(exc: Exception) -> str:
+    if isinstance(exc, urllib.error.HTTPError):
+        return f"HTTP {exc.code}"
+    reason = getattr(exc, "reason", None)
+    if reason:
+        return str(reason)[:140]
+    return str(exc)[:140]
 
 
 def extract_with_openai(company: sqlite3.Row, pages: list[AiPage], model: str) -> tuple[dict[str, Any], dict[str, int]]:

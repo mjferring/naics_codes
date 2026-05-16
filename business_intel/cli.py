@@ -47,6 +47,7 @@ def main() -> None:
     ai_parser.add_argument("--limit", type=int, default=10)
     ai_parser.add_argument("--max-pages", type=int, default=5)
     ai_parser.add_argument("--model", default=DEFAULT_MODEL)
+    ai_parser.add_argument("--verbose", action="store_true", help="Print website crawl failures while extracting.")
     ai_parser.add_argument(
         "--promote",
         action="store_true",
@@ -145,6 +146,7 @@ def main() -> None:
                     model=args.model,
                     max_pages=args.max_pages,
                     promote=args.promote,
+                    verbose=args.verbose,
                 )
             except RuntimeError as exc:
                 print(f"AI extraction failed: {exc}")
