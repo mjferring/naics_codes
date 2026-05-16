@@ -221,20 +221,10 @@ def collect_pages(seed_url: str, max_pages: int) -> tuple[list[AiPage], list[str
         if not url or url in visited:
             continue
         visited.add(url)
-        try:
-            page = fetch_page(url)
-        except (urllib.error.URLError, TimeoutError, ValueError, UnicodeDecodeError) as exc:
-            fallback = http_fallback(url)
-            if fallback and fallback not in visited:
-                try:
-                    page = fetch_page(fallback)
-                    visited.add(fallback)
-                except (urllib.error.URLError, TimeoutError, ValueError, UnicodeDecodeError) as fallback_exc:
-                    errors.append(f"{url}: {short_error(exc)}; {fallback}: {short_error(fallback_exc)}")
-                    continue
-            else:
-                errors.append(f"{url}: {short_error(exc)}")
-                continue
+        page, fetch_errors = fetch_page_with_scheme_fallbacks(url, visited)
+        if not page:
+            errors.append("; ".join(fetch_errors))
+            continue
         pages.append(AiPage(page.url, page.title, page.text[:MAX_PAGE_CHARS]))
         for link in page.links:
             parsed = urllib.parse.urlparse(link)
@@ -244,11 +234,27 @@ def collect_pages(seed_url: str, max_pages: int) -> tuple[list[AiPage], list[str
     return pages, errors
 
 
-def http_fallback(url: str) -> str | None:
+def fetch_page_with_scheme_fallbacks(url: str, visited: set[str]):
+    errors = []
+    for candidate in scheme_candidates(url):
+        if candidate in visited and candidate != url:
+            continue
+        try:
+            page = fetch_page(candidate)
+            visited.add(candidate)
+            return page, errors
+        except (urllib.error.URLError, TimeoutError, ValueError, UnicodeDecodeError) as exc:
+            errors.append(f"{candidate}: {short_error(exc)}")
+    return None, errors
+
+
+def scheme_candidates(url: str) -> list[str]:
     parsed = urllib.parse.urlparse(url)
-    if parsed.scheme != "https":
-        return None
-    return urllib.parse.urlunparse(parsed._replace(scheme="http"))
+    if parsed.scheme == "http":
+        return [urllib.parse.urlunparse(parsed._replace(scheme="https")), url]
+    if parsed.scheme == "https":
+        return [url, urllib.parse.urlunparse(parsed._replace(scheme="http"))]
+    return [url]
 
 
 def short_error(exc: Exception) -> str:
