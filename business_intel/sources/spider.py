@@ -768,12 +768,20 @@ def fetch(url: str, verify_tls: bool = True) -> tuple[str, str, str]:
 def extract_links(html: str, base_url: str) -> list[str]:
     links = []
     for href in re.findall(r"""(?is)<a\s+[^>]*href=["']([^"']+)["']""", html):
-        if href.startswith(("mailto:", "tel:", "javascript:", "#")):
+        if is_ignored_href(href):
             continue
         url = normalize_url(urllib.parse.urljoin(base_url, href))
         if url:
             links.append(url)
     return sorted(set(links))
+
+
+def is_ignored_href(href: str) -> bool:
+    lowered = href.strip().lower()
+    if lowered.startswith(("mailto:", "tel:", "javascript:", "#")):
+        return True
+    template_markers = ("{{", "}}", "{%", "%}", "${", "<%", "%>")
+    return any(marker in href for marker in template_markers)
 
 
 def extract_feeds(html: str, base_url: str) -> list[str]:
@@ -862,6 +870,8 @@ def dedupe_findings(findings: list[Finding]) -> list[Finding]:
 
 def normalize_url(value: str | None) -> str | None:
     if not value:
+        return None
+    if any(marker in value for marker in ("{{", "}}", "{%", "%}", "${", "<%", "%>")):
         return None
     parsed = urllib.parse.urlparse(value.strip())
     if parsed.scheme not in ("http", "https"):
