@@ -1,0 +1,6 @@
+name,naics_code,naics_title,website,phone,email,street,city,state,postal_code,country,employee_count,annual_revenue,linkedin_url,source
+Northstar Precision Components,332710,Machine Shops,https://example.com,512-555-0188,sales@northstarprecision.example,1200 Innovation Dr,Austin,TX,78758,US,85,14200000,https://www.linkedin.com/company/northstar-precision-components,demo_seed
+Prairie Cloud Systems,541511,Custom Computer Programming Services,https://example.org,,hello@prairiecloud.example,440 W Randolph St,Chicago,IL,60606,US,42,8600000,https://www.linkedin.com/company/prairie-cloud-systems,demo_seed
+Piedmont Facility Services,561210,Facilities Support Services,,704-555-0142,,88 Trade St,Charlotte,NC,28202,US,310,38500000,,demo_seed
+Cascadia Specialty Foods,311999,All Other Miscellaneous Food Manufacturing,https://example.net,503-555-0191,info@cascadiaspecialty.example,210 River Pkwy,Portland,OR,97214,US,120,21400000,https://www.linkedin.com/company/cascadia-specialty-foods,demo_seed
+Front Range Solar Works,238220,"Plumbing, Heating, and Air-Conditioning Contractors",,303-555-0104,projects@frsolar.example,19 Energy Way,Denver,CO,80204,US,67,12500000,,demo_seed

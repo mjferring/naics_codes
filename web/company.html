@@ -1,0 +1,98 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Company Profile</title>
+    <link rel="stylesheet" href="/styles.css">
+  </head>
+  <body>
+    <header class="topbar profile-topbar">
+      <div>
+        <a class="back-link" href="/">Back to companies</a>
+        <h1 id="profileName">Company Profile</h1>
+        <p id="profileSubtitle">Loading company intelligence...</p>
+      </div>
+      <a class="topbar-button" href="/">Company List</a>
+    </header>
+
+    <main class="profile-main">
+      <section class="profile-hero" id="profileHero"></section>
+
+      <section class="profile-grid">
+        <article class="profile-panel span-2">
+          <h2>Sales Intelligence</h2>
+          <div id="intelTabs" class="intel-tabs"></div>
+          <div id="intelList" class="intel-list"></div>
+        </article>
+
+        <article class="profile-panel">
+          <h2>Company Snapshot</h2>
+          <div id="snapshot" class="facts"></div>
+        </article>
+
+        <article class="profile-panel">
+          <h2>Business Profile</h2>
+          <div id="businessProfile" class="facts"></div>
+        </article>
+
+        <article class="profile-panel span-2">
+          <h2>Description</h2>
+          <div id="description" class="profile-description"></div>
+        </article>
+
+        <article class="profile-panel">
+          <h2>Executives</h2>
+          <div id="executives" class="observations"></div>
+        </article>
+
+        <article class="profile-panel">
+          <h2>Quality</h2>
+          <div id="quality" class="facts"></div>
+        </article>
+
+        <article class="profile-panel span-2">
+          <h2>Field Verification</h2>
+          <div id="verifications" class="observations"></div>
+        </article>
+
+        <article class="profile-panel span-2">
+          <h2>Official Field Sources</h2>
+          <div id="officialSources" class="observations"></div>
+        </article>
+
+        <article class="profile-panel">
+          <h2>Locations</h2>
+          <div id="locations" class="observations"></div>
+        </article>
+
+        <article class="profile-panel">
+          <h2>NAICS Evidence</h2>
+          <div id="naicsEvidence" class="observations"></div>
+        </article>
+
+        <article class="profile-panel">
+          <h2>SIC Evidence</h2>
+          <div id="sicEvidence" class="observations"></div>
+        </article>
+
+        <article class="profile-panel">
+          <h2>Expenses</h2>
+          <div id="expenses" class="observations"></div>
+        </article>
+
+        <article class="profile-panel span-2">
+          <h2>Spider Runs</h2>
+          <div id="spiderRuns" class="observations"></div>
+        </article>
+
+        <article class="profile-panel span-2">
+          <h2>Source Observations</h2>
+          <div id="observations" class="observations"></div>
+        </article>
+      </section>
+    </main>
+
+    <script src="/company.js"></script>
+  </body>
+</html>

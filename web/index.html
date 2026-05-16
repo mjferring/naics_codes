@@ -1,0 +1,138 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Business Intelligence Builder</title>
+    <link rel="stylesheet" href="/styles.css">
+  </head>
+  <body>
+    <header class="topbar">
+      <div>
+        <h1>Business Intelligence Builder</h1>
+        <p>NAICS-targeted company records, enrichment coverage, and sales data quality.</p>
+      </div>
+      <button id="refresh" title="Refresh data">Refresh</button>
+    </header>
+
+    <main>
+      <section class="metrics" id="metrics"></section>
+
+      <section class="workspace">
+        <aside class="filters" aria-label="Company filters">
+          <form class="import-panel" id="importForm">
+            <strong>Import CSV</strong>
+            <label>
+              Source label
+              <input id="importSource" placeholder="trade_show_list">
+            </label>
+            <label>
+              CSV file
+              <input id="csvFile" type="file" accept=".csv,text/csv">
+            </label>
+            <button type="submit">Import Companies</button>
+            <div class="import-status" id="importStatus">Supports company, location, NAICS/SIC, profile, expense, executive contact, and source fields.</div>
+          </form>
+
+          <form class="spider-panel" id="edgarForm">
+            <strong>SEC EDGAR Filings</strong>
+            <label>
+              Limit
+              <input id="edgarLimit" type="number" min="1" max="2000" value="100">
+            </label>
+            <button type="submit">Search Public Filings</button>
+            <div class="import-status" id="edgarStatus">Finds 8-K, 10-K, S-1, and ownership disclosures for publicly traded companies.</div>
+          </form>
+
+          <form class="spider-panel" id="spiderForm">
+            <strong>Run Spider</strong>
+            <label>
+              Limit (blank = all)
+              <input id="spiderLimit" type="number" min="1" placeholder="All">
+            </label>
+            <label>
+              Max pages each
+              <input id="spiderMaxPages" type="number" min="1" max="25" value="5">
+            </label>
+            <button type="submit">Run Spider</button>
+            <div class="import-status" id="spiderStatus">Uses current NAICS and state filters.</div>
+          </form>
+
+          <label>
+            Search
+            <input id="q" type="search" placeholder="Company, city, website">
+          </label>
+          <label>
+            NAICS starts with
+            <input id="naics" inputmode="numeric" placeholder="5415">
+          </label>
+          <label>
+            State
+            <input id="state" maxlength="2" placeholder="TX">
+          </label>
+          <label>
+            Min quality
+            <input id="min_score" type="number" min="0" max="100" step="5" value="0">
+          </label>
+          <label>
+            Min marketing
+            <input id="min_marketing" type="number" min="0" max="100" step="5" value="0">
+          </label>
+          <label>
+            Sort by
+            <select id="sort">
+              <option value="quality_score">Quality score</option>
+              <option value="marketing_score">Marketing readiness</option>
+              <option value="name">Name</option>
+              <option value="state">State</option>
+              <option value="naics">NAICS</option>
+              <option value="employees">Employees</option>
+              <option value="revenue">Revenue</option>
+              <option value="updated">Updated</option>
+            </select>
+          </label>
+          <label>
+            Direction
+            <select id="dir">
+              <option value="desc">Descending</option>
+              <option value="asc">Ascending</option>
+            </select>
+          </label>
+          <button id="apply">Apply Filters</button>
+        </aside>
+
+        <section class="results">
+          <div class="resultbar">
+            <strong id="total">0 companies</strong>
+            <span id="activeFilters"></span>
+          </div>
+          <div class="tablewrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Company</th>
+                  <th>NAICS</th>
+                  <th>Location</th>
+                  <th>Reach</th>
+                  <th>Size</th>
+                  <th>Quality</th>
+                  <th>Marketing</th>
+                </tr>
+              </thead>
+              <tbody id="companies"></tbody>
+            </table>
+          </div>
+          <div class="loadmore-bar">
+            <button id="loadMore" class="loadmore-btn" style="display:none">Load more</button>
+          </div>
+        </section>
+
+        <aside class="detail" id="detail">
+          <div class="empty">Select a company to inspect its data sources and enrichment history.</div>
+        </aside>
+      </section>
+    </main>
+
+    <script src="/app.js"></script>
+  </body>
+</html>

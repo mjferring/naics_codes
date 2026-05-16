@@ -1,0 +1,2 @@
+name,naics_code,naics_title,website,phone,email,city,state,employee_count,annual_revenue,source
+Test Import Analytics,541511,Custom Computer Programming Services,https://test-import.example,214-555-0199,hello@test-import.example,Dallas,TX,12,1200000,ui_test_import
