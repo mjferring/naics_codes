@@ -780,6 +780,9 @@ def is_ignored_href(href: str) -> bool:
     lowered = href.strip().lower()
     if lowered.startswith(("mailto:", "tel:", "javascript:", "#")):
         return True
+    parsed = urllib.parse.urlparse(href)
+    if "@" in parsed.path or "@" in parsed.query:
+        return True
     template_markers = ("{{", "}}", "{%", "%}", "${", "<%", "%>")
     return any(marker in href for marker in template_markers)
 
@@ -876,7 +879,9 @@ def normalize_url(value: str | None) -> str | None:
     parsed = urllib.parse.urlparse(value.strip())
     if parsed.scheme not in ("http", "https"):
         return None
-    cleaned = parsed._replace(fragment="")
+    if "@" in parsed.path or "@" in parsed.query:
+        return None
+    cleaned = parsed._replace(netloc=parsed.netloc.lower(), fragment="")
     return urllib.parse.urlunparse(cleaned).rstrip("/")
 
 

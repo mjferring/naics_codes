@@ -229,13 +229,15 @@ def collect_pages(
     seed = clean_url(seed_url)
     if not seed:
         return [], ["Website URL is empty or invalid"]
+    seed = canonical_url(seed) or seed
     base_host = urllib.parse.urlparse(seed).netloc.lower().removeprefix("www.")
     queue = [seed]
     visited: set[str] = set()
     pages: list[AiPage] = []
     errors: list[str] = []
     while queue and len(pages) < max_pages:
-        url = normalize_url(queue.pop(0))
+        raw_url = queue.pop(0)
+        url = normalize_url(raw_url) or origin_url(raw_url)
         if not url or url in visited:
             continue
         visited.add(url)
@@ -271,21 +273,49 @@ def scheme_candidates(url: str) -> list[str]:
     if parsed.scheme not in ("http", "https"):
         return [url]
 
+    parsed = parsed._replace(netloc=parsed.netloc.lower())
     host = parsed.netloc
     host_variants = [host]
     if host.lower().startswith("www."):
         host_variants.append(host[4:])
-    else:
+    elif should_try_www(host):
         host_variants.append(f"www.{host}")
 
-    scheme_variants = ["https", "http"] if parsed.scheme == "http" else ["https", "http"]
+    unsafe_path = "@" in parsed.path or "@" in parsed.query
+    paths = [""] if unsafe_path else [parsed.path or ""]
+    if not unsafe_path and parsed.path and parsed.path != "/":
+        paths.append("")
+
+    scheme_variants = ["https", "http"]
     candidates = []
     for scheme in scheme_variants:
         for host_variant in host_variants:
-            candidate = urllib.parse.urlunparse(parsed._replace(scheme=scheme, netloc=host_variant))
-            if candidate not in candidates:
-                candidates.append(candidate)
+            for path in paths:
+                candidate = urllib.parse.urlunparse(
+                    parsed._replace(scheme=scheme, netloc=host_variant, path=path, params="", query="")
+                ).rstrip("/")
+                if candidate not in candidates:
+                    candidates.append(candidate)
     return candidates
+
+
+def should_try_www(host: str) -> bool:
+    labels = [label for label in host.split(".") if label]
+    return len(labels) == 2
+
+
+def canonical_url(value: str | None) -> str | None:
+    parsed = urllib.parse.urlparse(value or "")
+    if not parsed.scheme or not parsed.netloc:
+        return value
+    return urllib.parse.urlunparse(parsed._replace(netloc=parsed.netloc.lower()))
+
+
+def origin_url(value: str | None) -> str | None:
+    parsed = urllib.parse.urlparse(value or "")
+    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+        return None
+    return urllib.parse.urlunparse(parsed._replace(netloc=parsed.netloc.lower(), path="", params="", query="", fragment=""))
 
 
 def short_error(exc: Exception) -> str:
