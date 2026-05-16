@@ -122,7 +122,7 @@ def find_candidates(company: sqlite3.Row, search_web: bool, allow_insecure_tls: 
         raw_urls.append(str(company["website"]))
     raw_urls.extend(heuristic_domains(company["name"]))
     if search_web:
-        raw_urls.extend(search_result_urls(search_query(company)))
+        raw_urls.extend(search_result_urls(search_query(company), allow_insecure_tls))
 
     seen_hosts: set[str] = set()
     candidates: list[WebsiteCandidate] = []
@@ -175,8 +175,8 @@ def search_query(company: sqlite3.Row) -> str:
     return " ".join(str(part) for part in parts if part)
 
 
-def search_result_urls(query: str) -> list[str]:
-    body = fetch_search(query)
+def search_result_urls(query: str, allow_insecure_tls: bool) -> list[str]:
+    body = fetch_search(query, allow_insecure_tls)
     urls: list[str] = []
     for href in re.findall(r'(?is)<a[^>]+class="result__a"[^>]+href="([^"]+)"', body):
         decoded = unescape(href)
@@ -188,7 +188,7 @@ def search_result_urls(query: str) -> list[str]:
     return urls
 
 
-def fetch_search(query: str) -> str:
+def fetch_search(query: str, allow_insecure_tls: bool) -> str:
     data = urllib.parse.urlencode({"q": query}).encode("utf-8")
     request = urllib.request.Request(
         SEARCH_URL,
@@ -199,7 +199,8 @@ def fetch_search(query: str) -> str:
         },
         method="POST",
     )
-    with urllib.request.urlopen(request, timeout=20) as response:
+    context = ssl._create_unverified_context() if allow_insecure_tls else openai_ssl_context()
+    with urllib.request.urlopen(request, timeout=20, context=context) as response:
         return response.read(1_000_000).decode("utf-8", errors="replace")
 
 
