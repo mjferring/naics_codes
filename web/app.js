@@ -349,7 +349,7 @@ async function runWebsiteDiscovery(event) {
   event.preventDefault();
   const payload = {
     naics: $("naics").value.trim(),
-    state: $("state").value.trim(),
+    state: $("websiteDiscoverState").value.trim() || $("state").value.trim(),
     limit: numberOrNull($("websiteDiscoverLimit").value),
     include_existing: true,
     use_ai: true,
