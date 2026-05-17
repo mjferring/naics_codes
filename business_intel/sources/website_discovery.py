@@ -18,7 +18,7 @@ from business_intel.sources.ai_extract import OPENAI_URL, openai_ssl_context
 from business_intel.sources.spider import fetch_page
 
 SEARCH_URL = "https://html.duckduckgo.com/html/"
-DEFAULT_DISCOVERY_MODEL = os.environ.get("BUSINESS_INTEL_DISCOVERY_MODEL", "gpt-4o-mini")
+DEFAULT_DISCOVERY_MODEL = os.environ.get("BUSINESS_INTEL_DISCOVERY_MODEL", "gpt-5.4-mini")
 FETCH_ERRORS = (
     urllib.error.URLError,
     TimeoutError,
@@ -64,6 +64,7 @@ def discover_websites(
     allow_insecure_tls: bool = False,
     verbose: bool = False,
     model: str = DEFAULT_DISCOVERY_MODEL,
+    search_first_ai: bool = True,
 ) -> tuple[int, int, int]:
     checked = 0
     stored = 0
@@ -75,8 +76,12 @@ def discover_websites(
         checked += 1
         run_id = start_run(conn, company_id, model if use_ai else "website-discovery")
         try:
-            candidates = find_candidates(company, search_web, allow_insecure_tls, verbose)
-            if use_ai and candidates:
+            if use_ai and search_web and search_first_ai:
+                candidates, usage = search_websites_with_ai(company, model)
+            else:
+                usage = {}
+                candidates = find_candidates(company, search_web, allow_insecure_tls, verbose)
+            if use_ai and candidates and not search_first_ai:
                 candidates = rank_with_ai(company, candidates, model)
             best = candidates[0] if candidates else None
             for candidate in candidates[:5]:
@@ -99,8 +104,8 @@ def discover_websites(
                 "completed",
                 0,
                 min(len(candidates), 5),
-                None,
-                None,
+                usage.get("input_tokens"),
+                usage.get("output_tokens"),
                 f"Best candidate: {best.url} ({best.confidence:.2f})" if best else "No website candidate found",
             )
             if verbose:
@@ -114,6 +119,111 @@ def discover_websites(
                 print(f"{company_id} {company['name']}: discovery failed: {exc}")
     conn.commit()
     return checked, stored, promoted
+
+
+def search_websites_with_ai(company: sqlite3.Row, model: str) -> tuple[list[WebsiteCandidate], dict[str, int]]:
+    api_key = os.environ.get("OPENAI_API_KEY")
+    if not api_key:
+        raise RuntimeError("OPENAI_API_KEY is required when --use-ai is set")
+    payload = {
+        "model": model,
+        "tools": [{"type": "web_search"}],
+        "tool_choice": "auto",
+        "instructions": (
+            "Use web search to find the official company-owned website for the provided business. "
+            "Search using the company name, city, and state. Prefer the company's own domain over directories, "
+            "social media, distributor listings, maps, review sites, data brokers, or job boards. "
+            "Return JSON only. Do not wrap it in markdown."
+        ),
+        "input": (
+            "Find the most likely official website for this company.\n"
+            f"Company name: {company['name']}\n"
+            f"City: {company['city'] or ''}\n"
+            f"State: {company['state'] or ''}\n"
+            f"Existing website in database: {company['website'] or ''}\n\n"
+            "Return this exact JSON shape:\n"
+            "{\n"
+            '  "candidates": [\n'
+            '    {"url": "https://example.com", "title": "result title", "snippet": "why this appears relevant", '
+            '"confidence": 0.0, "reason": "short evidence-based reason", "is_official": true}\n'
+            "  ],\n"
+            '  "best_url": "https://example.com",\n'
+            '  "replace_existing": true,\n'
+            '  "notes": "short explanation"\n'
+            "}\n"
+            "Confidence should be 0 to 1. Include at most 5 candidates."
+        ),
+        "max_output_tokens": 1800,
+    }
+    request = urllib.request.Request(
+        OPENAI_URL,
+        data=json.dumps(payload).encode("utf-8"),
+        headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=90, context=openai_ssl_context()) as response:
+            raw = json.loads(response.read().decode("utf-8"))
+    except urllib.error.HTTPError as exc:
+        detail = exc.read().decode("utf-8", errors="replace")
+        raise RuntimeError(f"OpenAI API request failed: {exc.code} {detail[:500]}") from exc
+    text = response_text(raw)
+    if not text:
+        return [], token_usage(raw)
+    data = parse_json_text(text)
+    candidates = []
+    best_url = candidate_origin(data.get("best_url"))
+    for item in data.get("candidates", []):
+        url = candidate_origin(item.get("url"))
+        if not url or is_bad_host(urllib.parse.urlparse(url).netloc.lower().removeprefix("www.")):
+            continue
+        confidence = max(0.0, min(float(item.get("confidence") or 0), 1.0))
+        if best_url and url == best_url:
+            confidence = max(confidence, 0.86)
+        candidates.append(
+            WebsiteCandidate(
+                url=url,
+                source="openai_web_search",
+                confidence=round(confidence, 3),
+                evidence=f"{item.get('title', '')} | {item.get('snippet', '')} | AI: {item.get('reason', '')}",
+                title=str(item.get("title") or ""),
+                text_sample=str(item.get("snippet") or ""),
+            )
+        )
+    return sorted(dedupe_candidates(candidates), key=lambda item: item.confidence, reverse=True), token_usage(raw)
+
+
+def parse_json_text(text: str) -> dict[str, Any]:
+    stripped = text.strip()
+    if stripped.startswith("```"):
+        stripped = re.sub(r"^```(?:json)?\s*", "", stripped)
+        stripped = re.sub(r"\s*```$", "", stripped)
+    try:
+        return json.loads(stripped)
+    except json.JSONDecodeError:
+        start = stripped.find("{")
+        end = stripped.rfind("}")
+        if start >= 0 and end > start:
+            return json.loads(stripped[start : end + 1])
+        raise
+
+
+def token_usage(raw: dict[str, Any]) -> dict[str, int]:
+    usage = raw.get("usage") or {}
+    return {
+        "input_tokens": int(usage.get("input_tokens") or 0),
+        "output_tokens": int(usage.get("output_tokens") or 0),
+    }
+
+
+def dedupe_candidates(candidates: list[WebsiteCandidate]) -> list[WebsiteCandidate]:
+    by_host: dict[str, WebsiteCandidate] = {}
+    for candidate in candidates:
+        host = urllib.parse.urlparse(candidate.url).netloc.lower().removeprefix("www.")
+        current = by_host.get(host)
+        if not current or candidate.confidence > current.confidence:
+            by_host[host] = candidate
+    return list(by_host.values())
 
 
 def find_candidates(company: sqlite3.Row, search_web: bool, allow_insecure_tls: bool, verbose: bool) -> list[WebsiteCandidate]:

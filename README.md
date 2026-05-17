@@ -75,7 +75,7 @@ python3 -m business_intel.cli export-csv exports/companies.csv
 
 ## Website Discovery
 
-Use website discovery when imported website values are missing, stale, or clearly wrong. The command builds candidate domains from the company name, optionally queries web search, verifies reachable home pages, scores page/title/name/location similarity, and stores the best candidates in `ai_field_candidates`.
+Use website discovery when imported website values are missing, stale, or clearly wrong. With `--use-ai`, the command searches the web from the company name, city, and state, then uses AI to identify the most likely official company-owned website. Results are stored in `ai_field_candidates`.
 
 Check Iowa companies that are missing websites:
 
@@ -89,7 +89,7 @@ Also review companies that already have website values:
 python3 -m business_intel.cli website-discover --state IA --include-existing --limit 319 --verbose
 ```
 
-Use OpenAI to rank verified candidates:
+Use OpenAI web search and AI ranking:
 
 ```bash
 export OPENAI_API_KEY=your_api_key
@@ -102,7 +102,7 @@ Promote high-confidence candidates into official company records:
 python3 -m business_intel.cli website-discover --state IA --include-existing --limit 319 --use-ai --promote --verbose
 ```
 
-If small-business websites have broken TLS certificate chains, add `--allow-insecure-tls`.
+If you want the older local-search mode instead of OpenAI web search, add `--local-search-first`. If small-business websites have broken TLS certificate chains, add `--allow-insecure-tls`.
 
 ## AI Website Extraction
 

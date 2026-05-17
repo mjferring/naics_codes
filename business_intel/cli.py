@@ -66,7 +66,16 @@ def main() -> None:
     discover_parser.add_argument("--limit", type=int)
     discover_parser.add_argument("--include-existing", action="store_true", help="Also check companies that already have a website.")
     discover_parser.add_argument("--no-search-web", action="store_true", help="Use name-derived domain guesses only; do not query web search.")
-    discover_parser.add_argument("--use-ai", action="store_true", help="Use OpenAI to rank verified website candidates.")
+    discover_parser.add_argument(
+        "--use-ai",
+        action="store_true",
+        help="Use OpenAI web search to find and rank official website candidates.",
+    )
+    discover_parser.add_argument(
+        "--local-search-first",
+        action="store_true",
+        help="Use local search/heuristics first, then AI ranking. Default with --use-ai is OpenAI web search first.",
+    )
     discover_parser.add_argument("--model", default=DEFAULT_DISCOVERY_MODEL)
     discover_parser.add_argument("--verbose", action="store_true")
     discover_parser.add_argument("--allow-insecure-tls", action="store_true")
@@ -220,6 +229,7 @@ def main() -> None:
                     allow_insecure_tls=args.allow_insecure_tls,
                     verbose=args.verbose,
                     model=args.model,
+                    search_first_ai=not args.local_search_first,
                 )
             except RuntimeError as exc:
                 print(f"Website discovery failed: {exc}")
@@ -242,6 +252,7 @@ def main() -> None:
                             "include_existing": args.include_existing,
                             "search_web": not args.no_search_web,
                             "use_ai": args.use_ai,
+                            "search_first_ai": not args.local_search_first,
                             "model": args.model,
                             "promote": args.promote,
                             "allow_insecure_tls": args.allow_insecure_tls,
