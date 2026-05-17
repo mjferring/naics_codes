@@ -77,6 +77,8 @@ python3 -m business_intel.cli export-csv exports/companies.csv
 
 Use website discovery when imported website values are missing, stale, or clearly wrong. With `--use-ai`, the command searches the web from the company name, city, and state, then uses AI to identify the most likely official company-owned website. Results are stored in `ai_field_candidates`.
 
+Run this before `ai-extract` when website data is suspect. `ai-extract` only reads the website already stored on the company record; it does not search for replacement websites.
+
 Check Iowa companies that are missing websites:
 
 ```bash

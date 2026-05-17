@@ -18,6 +18,12 @@ from business_intel.sources.spider import fetch_page, normalize_url, should_foll
 OPENAI_URL = "https://api.openai.com/v1/responses"
 DEFAULT_MODEL = os.environ.get("BUSINESS_INTEL_AI_MODEL", "gpt-4o-mini")
 MAX_PAGE_CHARS = 6500
+BAD_HOST_FRAGMENTS = {
+    "facebook.com", "linkedin.com", "instagram.com", "twitter.com", "x.com",
+    "youtube.com", "yelp.com", "bbb.org", "chamberofcommerce.com", "mapquest.com",
+    "dnb.com", "zoominfo.com", "apollo.io", "buzzfile.com", "opencorporates.com",
+    "fastline.com", "localsearch.com",
+}
 FETCH_ERRORS = (
     urllib.error.URLError,
     TimeoutError,
@@ -231,6 +237,8 @@ def collect_pages(
         return [], ["Website URL is empty or invalid"]
     seed = canonical_url(seed) or seed
     base_host = urllib.parse.urlparse(seed).netloc.lower().removeprefix("www.")
+    if is_bad_host(base_host):
+        return [], [f"Stored website host is not a company-owned site: {base_host}"]
     queue = [seed]
     visited: set[str] = set()
     pages: list[AiPage] = []
@@ -309,6 +317,10 @@ def canonical_url(value: str | None) -> str | None:
     if not parsed.scheme or not parsed.netloc:
         return value
     return urllib.parse.urlunparse(parsed._replace(netloc=parsed.netloc.lower()))
+
+
+def is_bad_host(host: str) -> bool:
+    return any(fragment == host or host.endswith("." + fragment) for fragment in BAD_HOST_FRAGMENTS)
 
 
 def origin_url(value: str | None) -> str | None:
