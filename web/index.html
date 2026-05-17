@@ -55,7 +55,10 @@
               <input id="spiderMaxPages" type="number" min="1" max="25" value="5">
             </label>
             <button type="submit">Run Spider</button>
-            <div class="import-status" id="spiderStatus">Uses current NAICS and state filters.</div>
+            <div class="job-progress" id="spiderProgress" hidden>
+              <div class="job-progress-bar"><span></span></div>
+              <div class="import-status" id="spiderStatus">Waiting.</div>
+            </div>
           </form>
 
           <form class="spider-panel" id="websiteDiscoverForm">
@@ -151,6 +154,7 @@
           <div class="resultbar">
             <strong id="total">0 companies</strong>
             <span id="activeFilters"></span>
+            <button id="exportCsv" title="Export filtered companies as CSV for marketing">Export CSV</button>
           </div>
           <div class="tablewrap">
             <table>

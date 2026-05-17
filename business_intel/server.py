@@ -51,6 +51,21 @@ class Handler(BaseHTTPRequestHandler):
             with connect(self.db_path) as conn:
                 self.json(api.stats(conn))
             return
+        if parsed.path == "/api/export-csv":
+            try:
+                with connect(self.db_path) as conn:
+                    csv_bytes, filename = api.export_csv(conn, parsed.query)
+            except ValueError as exc:
+                self.json({"error": "invalid_query", "message": str(exc)}, 400)
+                return
+            safe_name = filename.replace('"', "").replace("\\", "")
+            self.send_response(200)
+            self.send_header("Content-Type", "text/csv; charset=utf-8")
+            self.send_header("Content-Disposition", f'attachment; filename="{safe_name}"')
+            self.send_header("Content-Length", str(len(csv_bytes)))
+            self.end_headers()
+            self.wfile.write(csv_bytes)
+            return
         if parsed.path.startswith("/api/jobs/"):
             job_id = parsed.path.rsplit("/", 1)[-1]
             with JOBS_LOCK:
@@ -103,6 +118,14 @@ class Handler(BaseHTTPRequestHandler):
                 return
             self.update_executive(executive_id)
             return
+        if parsed.path.startswith("/api/candidates/"):
+            try:
+                candidate_id = int(parsed.path.rsplit("/", 1)[-1])
+            except ValueError:
+                self.send_error(400)
+                return
+            self.update_candidate(candidate_id)
+            return
         self.send_error(404)
 
     def import_csv(self) -> None:
@@ -129,53 +152,28 @@ class Handler(BaseHTTPRequestHandler):
         self.json({"imported": count, "source": source})
 
     def run_spider(self) -> None:
-        length = int(self.headers.get("Content-Length", "0"))
         try:
-            payload = json.loads(self.rfile.read(length).decode("utf-8")) if length else {}
+            payload = self.read_json_payload()
             naics = clean_filter(payload.get("naics"))
             state = clean_filter(payload.get("state"))
-            raw_limit = payload.get("limit")
-            limit = int(raw_limit) if raw_limit not in (None, "", 0) else None
-            if limit is not None and limit <= 0:
-                limit = None
-            offset = max(int(payload.get("offset") or 0), 0)
+            limit = positive_int_or_none(payload.get("limit"))
             max_pages = max(int(payload.get("max_pages") or 5), 1)
-            with connect(self.db_path) as conn:
-                init_db(conn)
-                company_ids = select_company_ids(conn, naics, state, limit, offset)
-                pages_seen, findings_added = spider_companies(conn, company_ids, max_pages)
-                conn.execute(
-                    """
-                    INSERT INTO enrichment_jobs (
-                        connector, status, filters_json, finished_at, records_seen, records_changed, message
-                    )
-                    VALUES (?, ?, ?, CURRENT_TIMESTAMP, ?, ?, ?)
-                    """,
-                    (
-                        "company_spider",
-                        "completed",
-                        json.dumps({"naics": naics, "state": state, "limit": limit, "max_pages": max_pages}),
-                        pages_seen,
-                        findings_added,
-                        f"Spidered {len(company_ids)} companies from browser",
-                    ),
-                )
-                conn.commit()
         except (json.JSONDecodeError, UnicodeDecodeError, ValueError) as exc:
             self.json({"error": "invalid_spider_request", "message": str(exc)}, 400)
             return
-        self.json(
-            {
-                "companies": len(company_ids),
-                "pages_seen": pages_seen,
-                "findings_added": findings_added,
-                "limit": limit,
-                "offset": offset,
-                "next_offset": offset + len(company_ids),
-                "has_more": len(company_ids) == limit,
-                "max_pages": max_pages,
-            }
+
+        job_id = create_job("spider", "Website spider")
+        thread = threading.Thread(
+            target=run_spider_job,
+            args=(
+                job_id,
+                self.db_path,
+                {"naics": naics, "state": state, "limit": limit, "max_pages": max_pages},
+            ),
+            daemon=True,
         )
+        thread.start()
+        self.json({"job_id": job_id, "status": "running"}, 202)
 
     def run_edgar(self) -> None:
         length = int(self.headers.get("Content-Length", "0"))
@@ -301,6 +299,18 @@ class Handler(BaseHTTPRequestHandler):
     def read_json_payload(self) -> dict:
         length = int(self.headers.get("Content-Length", "0"))
         return json.loads(self.rfile.read(length).decode("utf-8")) if length else {}
+
+    def update_candidate(self, candidate_id: int) -> None:
+        length = int(self.headers.get("Content-Length", "0"))
+        try:
+            payload = json.loads(self.rfile.read(length).decode("utf-8")) if length else {}
+            action = str(payload.get("action") or "")
+            with connect(self.db_path) as conn:
+                result = api.update_candidate(conn, candidate_id, action)
+        except (json.JSONDecodeError, ValueError) as exc:
+            self.json({"error": "invalid_request", "message": str(exc)}, 400)
+            return
+        self.json(result, 400 if "error" in result else 200)
 
     def update_executive(self, executive_id: int) -> None:
         length = int(self.headers.get("Content-Length", "0"))
@@ -521,6 +531,58 @@ def run_ai_extract_job(job_id: str, db_path: Path, options: dict) -> None:
             total=checked,
             message=f"Checked {checked}, read {pages_seen} pages, stored {candidates_added} candidates",
             result={"checked": checked, "pages_seen": pages_seen, "candidates_added": candidates_added},
+            finished_at=now_iso(),
+        )
+    except Exception as exc:
+        update_job(job_id, status="failed", error=str(exc), message=str(exc), finished_at=now_iso())
+
+
+def run_spider_job(job_id: str, db_path: Path, options: dict) -> None:
+    try:
+        with connect(db_path) as conn:
+            init_db(conn)
+            company_ids = select_company_ids(conn, options["naics"], options["state"], options["limit"])
+            update_job(job_id, total=len(company_ids), message=f"Selected {len(company_ids)} companies")
+
+            def progress(update: dict) -> None:
+                update_job(
+                    job_id,
+                    current=update.get("current", 0),
+                    total=update.get("total", len(company_ids)),
+                    message=update.get("message") or update.get("status") or "Working",
+                    latest=update,
+                )
+
+            pages_seen, findings_added = spider_companies(
+                conn,
+                company_ids,
+                max_pages=options["max_pages"],
+                progress=progress,
+            )
+            conn.execute(
+                """
+                INSERT INTO enrichment_jobs (
+                    connector, status, filters_json, finished_at, records_seen, records_changed, message
+                )
+                VALUES (?, ?, ?, CURRENT_TIMESTAMP, ?, ?, ?)
+                """,
+                (
+                    "company_spider",
+                    "completed",
+                    json.dumps(options),
+                    pages_seen,
+                    findings_added,
+                    f"Spidered {len(company_ids)} companies from browser",
+                ),
+            )
+            conn.commit()
+        update_job(
+            job_id,
+            status="completed",
+            current=len(company_ids),
+            total=len(company_ids),
+            message=f"Spidered {len(company_ids)} companies, {pages_seen} pages, {findings_added} findings",
+            result={"companies": len(company_ids), "pages_seen": pages_seen, "findings_added": findings_added},
             finished_at=now_iso(),
         )
     except Exception as exc:

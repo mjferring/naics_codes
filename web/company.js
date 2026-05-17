@@ -197,16 +197,82 @@ function renderProfile(data) {
     </div>
   `).join("") || '<div class="subtle">No field-level verification has run yet.</div>';
 
-  $("aiCandidates").innerHTML = (data.ai_candidates || []).map((item) => `
-    <div class="observation">
-      <strong>${text(item.candidate_type)}.${text(item.field_name)}</strong>: ${text(item.field_value)}
-      <div class="subtle">
-        ${text(item.recommendation)} · ${text(item.status)} · confidence ${text(item.confidence)} · ${text(item.created_at)}
-      </div>
-      ${item.evidence ? `<div>${text(item.evidence)}</div>` : ""}
-      ${item.source_url ? `<a href="${urlAttr(item.source_url)}" target="_blank" rel="noreferrer">Open source</a>` : ""}
-    </div>
-  `).join("") || '<div class="subtle">No AI extraction candidates yet.</div>';
+  const candidates = data.ai_candidates || [];
+  $("aiCandidates").innerHTML = candidates.length
+    ? candidates.map((item) => {
+        const isPending = item.status === "pending" || item.status === "approved" || item.status === "rejected"
+          ? item.status
+          : "pending";
+        const reviewable = item.status === "pending" || item.status === null;
+        const statusLabel = { approved: "Approved", rejected: "Rejected", pending: "Pending" }[item.status] || text(item.status);
+        const statusCls = item.status === "approved" ? "candidate-approved" : item.status === "rejected" ? "candidate-rejected" : "";
+        let valueDisplay = text(item.field_value);
+        if (item.candidate_type === "executive" || item.candidate_type === "location") {
+          try {
+            const parsed = JSON.parse(item.field_value);
+            if (item.candidate_type === "executive") {
+              const parts = [parsed.first_name, parsed.last_name, parsed.title, parsed.email, parsed.direct_phone].filter(Boolean);
+              valueDisplay = text(parts.join(" · "));
+            } else {
+              const parts = [parsed.street, parsed.city, parsed.state, parsed.postal_code].filter(Boolean);
+              valueDisplay = text(parts.join(", "));
+            }
+          } catch (_) { /* keep raw */ }
+        }
+        return `
+        <div class="observation candidate-row ${statusCls}" data-candidate-id="${item.id}">
+          <div class="candidate-header">
+            <strong>${text(item.candidate_type)}.${text(item.field_name)}</strong>
+            <span class="subtle candidate-status">${statusLabel} · confidence ${text(item.confidence)}</span>
+          </div>
+          <div class="candidate-value">${valueDisplay}</div>
+          ${item.evidence ? `<div class="subtle">${text(item.evidence.slice(0, 200))}</div>` : ""}
+          <div class="candidate-actions">
+            ${item.source_url ? `<a href="${urlAttr(item.source_url)}" target="_blank" rel="noreferrer">Source</a>` : ""}
+            ${reviewable ? `
+              <button class="candidate-approve" data-id="${item.id}">Approve</button>
+              <button class="candidate-reject" data-id="${item.id}">Reject</button>
+            ` : ""}
+          </div>
+        </div>`;
+      }).join("")
+    : '<div class="subtle">No AI extraction candidates yet.</div>';
+
+  $("aiCandidates").addEventListener("click", async (e) => {
+    const approveBtn = e.target.closest(".candidate-approve");
+    const rejectBtn = e.target.closest(".candidate-reject");
+    const btn = approveBtn || rejectBtn;
+    if (!btn) return;
+    const action = approveBtn ? "approve" : "reject";
+    const candidateId = btn.dataset.id;
+    btn.disabled = true;
+    btn.textContent = action === "approve" ? "Approving…" : "Rejecting…";
+    try {
+      const res = await fetch(`/api/candidates/${candidateId}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action }),
+      });
+      const result = await res.json();
+      if (result.ok) {
+        const row = $("aiCandidates").querySelector(`[data-candidate-id="${candidateId}"]`);
+        if (row) {
+          row.classList.remove("candidate-approved", "candidate-rejected");
+          row.classList.add(action === "approve" ? "candidate-approved" : "candidate-rejected");
+          row.querySelector(".candidate-status").textContent =
+            (action === "approve" ? "Approved" : "Rejected") + ` · confidence ${row.querySelector(".candidate-status").textContent.split("confidence")[1] || ""}`.trim();
+          row.querySelectorAll(".candidate-approve, .candidate-reject").forEach((b) => b.remove());
+        }
+      } else {
+        btn.disabled = false;
+        btn.textContent = action === "approve" ? "Approve" : "Reject";
+        alert(result.message || "Action failed.");
+      }
+    } catch {
+      btn.disabled = false;
+      btn.textContent = action === "approve" ? "Approve" : "Reject";
+    }
+  });
 
   $("officialSources").innerHTML = (data.official_sources || []).map((item) => `
     <div class="observation">

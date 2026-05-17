@@ -11,6 +11,8 @@ import xml.etree.ElementTree as ET
 from dataclasses import dataclass
 from html import unescape
 
+from typing import Any, Callable
+
 from business_intel.db import promote_company_field, promote_executive_field, upsert_company, upsert_executive_person
 from business_intel.quality import score_company, score_marketing_readiness
 
@@ -83,22 +85,98 @@ class Finding:
     published_at: str | None = None
 
 
-def spider_companies(conn: sqlite3.Connection, company_ids: list[int], max_pages: int = 8) -> tuple[int, int]:
+_CONTACT_PAGE_PATHS = (
+    "/contact", "/contact-us", "/about", "/about-us",
+    "/team", "/our-team", "/leadership", "/staff", "/people", "/management",
+)
+
+
+def priority_seed_urls(base_url: str) -> list[str]:
+    """Generate likely contact/team/leadership URL guesses for a given base URL."""
+    parsed = urllib.parse.urlparse(base_url)
+    base = urllib.parse.urlunparse(
+        parsed._replace(path="", params="", query="", fragment="")
+    ).rstrip("/")
+    return [f"{base}{path}" for path in _CONTACT_PAGE_PATHS]
+
+
+def fetch_sitemap_urls(base_url: str) -> list[str]:
+    """Try to pull contact/team/leadership URLs from sitemap.xml.
+
+    Returns at most 10 priority URLs, or an empty list when the sitemap is
+    absent, unparseable, or contains no relevant paths.
+    """
+    parsed = urllib.parse.urlparse(base_url)
+    base = urllib.parse.urlunparse(
+        parsed._replace(path="", params="", query="", fragment="")
+    ).rstrip("/")
+    sitemap_url = f"{base}/sitemap.xml"
+    try:
+        body, _, _ = fetch(sitemap_url)
+    except Exception:
+        return []
+    if not body.strip().startswith("<"):
+        return []
+    try:
+        root = ET.fromstring(body)
+    except ET.ParseError:
+        return []
+    urls: list[str] = []
+    for tag in ("loc", "{http://www.sitemaps.org/schemas/sitemap/0.9}loc"):
+        for loc in root.findall(f".//{tag}"):
+            if loc.text:
+                url = normalize_url(loc.text.strip())
+                if url and should_follow(url):
+                    urls.append(url)
+    # Only return pages that look like contact/team/leadership pages
+    priority_terms = ("contact", "team", "leadership", "staff", "people", "management", "about")
+    priority = [u for u in urls if any(t in u.lower() for t in priority_terms)]
+    return priority[:10]
+
+
+def spider_companies(
+    conn: sqlite3.Connection,
+    company_ids: list[int],
+    max_pages: int = 8,
+    progress: Callable[[dict[str, Any]], None] | None = None,
+) -> tuple[int, int]:
     pages_seen = 0
     findings_added = 0
-    for company_id in company_ids:
+    total = len(company_ids)
+    for index, company_id in enumerate(company_ids, start=1):
         run_id = start_run(conn, company_id)
         try:
             company = conn.execute("SELECT * FROM companies WHERE id = ?", (company_id,)).fetchone()
             if not company or not company["website"]:
                 finish_run(conn, run_id, "skipped", 0, 0, "Company has no website")
+                if progress:
+                    progress({"current": index, "total": total, "company_id": company_id, "status": "skipped"})
                 continue
             seen, added = spider_company(conn, company, max_pages)
             pages_seen += seen
             findings_added += added
             finish_run(conn, run_id, "completed", seen, added, None)
+            if progress:
+                progress({
+                    "current": index,
+                    "total": total,
+                    "company_id": company_id,
+                    "company_name": company["name"],
+                    "status": "completed",
+                    "pages_seen": pages_seen,
+                    "findings_added": findings_added,
+                    "message": f"{seen} pages, {added} findings",
+                })
         except Exception as exc:  # Spider should keep moving across companies.
             finish_run(conn, run_id, "failed", 0, 0, str(exc)[:500])
+            if progress:
+                progress({
+                    "current": index,
+                    "total": total,
+                    "company_id": company_id,
+                    "status": "failed",
+                    "message": str(exc)[:200],
+                })
     conn.commit()
     return pages_seen, findings_added
 
@@ -109,7 +187,20 @@ def spider_company(conn: sqlite3.Connection, company: sqlite3.Row, max_pages: in
         return 0, 0
 
     base_host = urllib.parse.urlparse(seed).netloc.lower().removeprefix("www.")
-    queue = [seed]
+
+    # Seed the queue: homepage first, then any sitemap-discovered priority pages,
+    # then heuristic guesses for common contact/team paths.
+    sitemap_priority = fetch_sitemap_urls(seed)
+    heuristic_priority = priority_seed_urls(seed)
+    # Deduplicate while preserving order; sitemap URLs are higher confidence
+    seen_seeds: set[str] = {seed}
+    priority_seeds_list: list[str] = []
+    for url in sitemap_priority + heuristic_priority:
+        norm = normalize_url(url)
+        if norm and norm not in seen_seeds:
+            seen_seeds.add(norm)
+            priority_seeds_list.append(norm)
+    queue = [seed] + priority_seeds_list
     visited: set[str] = set()
     findings: list[Finding] = []
     pages: list[Page] = []
@@ -501,7 +592,15 @@ def best_executive_email(
         if domain and email_domain != domain:
             continue
         confidence = 0.0
-        if first_l and last_l and local in {f"{first_l}.{last_l}", f"{first_l}{last_l}", f"{first_l[0]}{last_l}", f"{first_l}_{last_l}"}:
+        if first_l and last_l and local in {
+            f"{first_l}.{last_l}",
+            f"{first_l}{last_l}",
+            f"{first_l[0]}{last_l}",
+            f"{first_l}_{last_l}",
+            f"{last_l}.{first_l}",
+            f"{last_l}{first_l[0]}",
+            f"{last_l}_{first_l}",
+        }:
             confidence = 0.92
         elif first_l and last_l and first_l in local and last_l in local:
             confidence = 0.86
@@ -544,16 +643,29 @@ def infer_email_patterns(emails: list[str], domain: str | None) -> set[str]:
         if email_domain != domain:
             continue
         if "." in local:
+            # Could be first.last or last.first — register both so we try both
             patterns.add("{first}.{last}@{domain}")
+            patterns.add("{last}.{first}@{domain}")
         elif "_" in local:
             patterns.add("{first}_{last}@{domain}")
+            patterns.add("{last}_{first}@{domain}")
         elif len(local) > 2:
             patterns.add("{fi}{last}@{domain}")
+            # Also try last+first-initial if local is long enough to be a last name
+            if len(local) > 4:
+                patterns.add("{last}{fi}@{domain}")
     return patterns
 
 
 def strongest_pattern(patterns: set[str]) -> str | None:
-    for pattern in ("{first}.{last}@{domain}", "{fi}{last}@{domain}", "{first}_{last}@{domain}"):
+    for pattern in (
+        "{first}.{last}@{domain}",
+        "{fi}{last}@{domain}",
+        "{last}.{first}@{domain}",
+        "{last}{fi}@{domain}",
+        "{first}_{last}@{domain}",
+        "{last}_{first}@{domain}",
+    ):
         if pattern in patterns:
             return pattern
     return None

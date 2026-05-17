@@ -6,6 +6,15 @@ from typing import Any, Iterable
 
 DB_PATH = Path("data/business_intel.sqlite3")
 
+# Shared blocklist used by website discovery and AI extraction to filter
+# non-company-owned hosts (directories, data brokers, social media, etc.).
+BAD_HOST_FRAGMENTS: frozenset[str] = frozenset({
+    "facebook.com", "linkedin.com", "instagram.com", "twitter.com", "x.com",
+    "youtube.com", "yelp.com", "bbb.org", "chamberofcommerce.com", "mapquest.com",
+    "dnb.com", "zoominfo.com", "apollo.io", "buzzfile.com", "opencorporates.com",
+    "fastline.com", "localsearch.com",
+})
+
 
 def connect(db_path: Path | str = DB_PATH) -> sqlite3.Connection:
     path = Path(db_path)

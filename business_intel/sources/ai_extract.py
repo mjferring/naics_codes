@@ -4,6 +4,7 @@ import json
 import os
 import ssl
 import sqlite3
+import time
 import http.client
 import urllib.error
 import urllib.parse
@@ -11,19 +12,13 @@ import urllib.request
 from dataclasses import dataclass
 from typing import Any, Callable
 
-from business_intel.db import clean_url, empty_to_none, promote_company_field, upsert_executive_person
+from business_intel.db import BAD_HOST_FRAGMENTS, clean_url, empty_to_none, promote_company_field, upsert_executive_person
 from business_intel.quality import score_company, score_marketing_readiness
 from business_intel.sources.spider import fetch_page, normalize_url, should_follow
 
 OPENAI_URL = "https://api.openai.com/v1/responses"
 DEFAULT_MODEL = os.environ.get("BUSINESS_INTEL_AI_MODEL", "gpt-4o-mini")
 MAX_PAGE_CHARS = 6500
-BAD_HOST_FRAGMENTS = {
-    "facebook.com", "linkedin.com", "instagram.com", "twitter.com", "x.com",
-    "youtube.com", "yelp.com", "bbb.org", "chamberofcommerce.com", "mapquest.com",
-    "dnb.com", "zoominfo.com", "apollo.io", "buzzfile.com", "opencorporates.com",
-    "fastline.com", "localsearch.com",
-}
 FETCH_ERRORS = (
     urllib.error.URLError,
     TimeoutError,
@@ -32,6 +27,53 @@ FETCH_ERRORS = (
     OSError,
     http.client.HTTPException,
 )
+
+# URL path terms that indicate contact/team/leadership pages — visited first
+# so executive emails are discovered before lower-value pages consume the budget.
+_CONTACT_PRIORITY_TERMS = ("contact", "team", "staff", "leadership", "people", "management", "about")
+
+
+def _is_contact_priority(url: str) -> bool:
+    lowered = url.lower()
+    return any(term in lowered for term in _CONTACT_PRIORITY_TERMS)
+
+
+def _call_openai_api(payload: dict[str, Any], timeout: int = 90, max_retries: int = 3) -> dict[str, Any]:
+    """POST to the OpenAI responses API with exponential-backoff retry on transient errors."""
+    api_key = os.environ.get("OPENAI_API_KEY")
+    if not api_key:
+        raise RuntimeError("OPENAI_API_KEY is required to run AI extraction")
+    last_exc: Exception | None = None
+    for attempt in range(max_retries):
+        request = urllib.request.Request(
+            OPENAI_URL,
+            data=json.dumps(payload).encode("utf-8"),
+            headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=timeout, context=openai_ssl_context()) as response:
+                return json.loads(response.read().decode("utf-8"))
+        except urllib.error.HTTPError as exc:
+            if exc.code in (429, 500, 502, 503, 504) and attempt < max_retries - 1:
+                last_exc = exc
+                time.sleep(2 ** attempt)
+                continue
+            detail = exc.read().decode("utf-8", errors="replace")
+            raise RuntimeError(f"OpenAI API request failed: {exc.code} {detail[:500]}") from exc
+        except urllib.error.URLError as exc:
+            if "CERTIFICATE_VERIFY_FAILED" in str(exc):
+                raise RuntimeError(
+                    "OpenAI API TLS verification failed. On macOS Python installs, run "
+                    "'/Applications/Python 3.12/Install Certificates.command' once, then retry. "
+                    "If you installed Python somewhere else, run that version's Install Certificates.command."
+                ) from exc
+            if attempt < max_retries - 1:
+                last_exc = exc
+                time.sleep(2 ** attempt)
+                continue
+            raise
+    raise RuntimeError(f"OpenAI API failed after {max_retries} attempts: {last_exc}")
 
 
 @dataclass
@@ -301,7 +343,12 @@ def collect_pages(
             parsed = urllib.parse.urlparse(link)
             host = parsed.netloc.lower().removeprefix("www.")
             if host == base_host and link not in visited and should_follow(link):
-                queue.append(link)
+                # Contact/team/leadership pages are most likely to have executive
+                # emails — prepend them so they are visited before page budget runs out.
+                if _is_contact_priority(link):
+                    queue.insert(0, link)
+                else:
+                    queue.append(link)
     return pages, errors
 
 
@@ -383,8 +430,7 @@ def short_error(exc: Exception) -> str:
 
 
 def extract_with_openai(company: sqlite3.Row, pages: list[AiPage], model: str) -> tuple[dict[str, Any], dict[str, int]]:
-    api_key = os.environ.get("OPENAI_API_KEY")
-    if not api_key:
+    if not os.environ.get("OPENAI_API_KEY"):
         raise RuntimeError("OPENAI_API_KEY is required to run AI extraction")
     if not pages:
         raise RuntimeError("No website pages were available for AI extraction")
@@ -393,6 +439,9 @@ def extract_with_openai(company: sqlite3.Row, pages: list[AiPage], model: str) -
         "model": model,
         "instructions": (
             "Extract source-backed business data from company-owned website text. "
+            "PRIMARY GOAL: Identify the top-level decision maker (owner, CEO, president, or managing director) "
+            "and find their direct email address. Search all provided pages — especially contact, team, "
+            "leadership, and about pages — for executive names and direct email addresses. "
             "Return only facts explicitly supported by the supplied pages. "
             "Use empty strings for unknown optional values. "
             "Mark recommendation as promote only when confidence is at least 0.85 and the value does not conflict with existing data. "
@@ -424,27 +473,7 @@ def extract_with_openai(company: sqlite3.Row, pages: list[AiPage], model: str) -
         },
         "max_output_tokens": 4000,
     }
-    request = urllib.request.Request(
-        OPENAI_URL,
-        data=json.dumps(payload).encode("utf-8"),
-        headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
-        method="POST",
-    )
-    try:
-        with urllib.request.urlopen(request, timeout=90, context=openai_ssl_context()) as response:
-            raw = json.loads(response.read().decode("utf-8"))
-    except urllib.error.HTTPError as exc:
-        detail = exc.read().decode("utf-8", errors="replace")
-        raise RuntimeError(f"OpenAI API request failed: {exc.code} {detail[:500]}") from exc
-    except urllib.error.URLError as exc:
-        if "CERTIFICATE_VERIFY_FAILED" in str(exc):
-            raise RuntimeError(
-                "OpenAI API TLS verification failed. On macOS Python installs, run "
-                "'/Applications/Python 3.12/Install Certificates.command' once, then retry. "
-                "If you installed Python somewhere else, run that version's Install Certificates.command."
-            ) from exc
-        raise
-
+    raw = _call_openai_api(payload, timeout=90)
     text = response_text(raw)
     if not text:
         raise RuntimeError("OpenAI response did not include output text")

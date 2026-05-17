@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import csv
+import io
 import json
 import sqlite3
 from urllib.parse import parse_qs, urlparse
@@ -13,6 +15,7 @@ from business_intel.db import (
     rows_to_dicts,
     to_float,
     to_int,
+    upsert_executive_person,
 )
 from business_intel.quality import score_company, score_marketing_readiness
 
@@ -323,6 +326,181 @@ def update_executive_field(conn: sqlite3.Connection, executive_id: int, field: s
             )
     conn.commit()
     return {"ok": True}
+
+
+def export_csv(conn: sqlite3.Connection, query_string: str) -> tuple[bytes, str]:
+    """Return a CSV bytes object of filtered companies plus their primary decision maker."""
+    params = parse_qs(urlparse("?" + query_string).query)
+    where = []
+    values = []
+
+    search = first(params, "q")
+    if search:
+        where.append("(name LIKE ? OR website LIKE ? OR city LIKE ?)")
+        like = f"%{search}%"
+        values.extend([like, like, like])
+
+    naics = first(params, "naics")
+    if naics:
+        where.append("primary_naics LIKE ?")
+        values.append(f"{naics}%")
+
+    state = first(params, "state")
+    if state:
+        where.append("state = ?")
+        values.append(state.upper())
+
+    min_score = parse_float(first(params, "min_score"), "min_score")
+    if min_score is not None:
+        where.append("quality_score >= ?")
+        values.append(min_score)
+
+    min_marketing = parse_float(first(params, "min_marketing"), "min_marketing")
+    if min_marketing is not None:
+        where.append("marketing_score >= ?")
+        values.append(min_marketing)
+
+    where_sql = "WHERE " + " AND ".join(where) if where else ""
+    rows = conn.execute(
+        f"""
+        SELECT * FROM company_search
+        {where_sql}
+        ORDER BY marketing_score DESC, quality_score DESC
+        LIMIT 10000
+        """,
+        values,
+    ).fetchall()
+
+    output = io.StringIO()
+    writer = csv.writer(output)
+    writer.writerow([
+        "Company", "Website", "Phone", "Email", "LinkedIn",
+        "Street", "City", "State", "ZIP", "NAICS", "NAICS Title",
+        "Employees", "Revenue", "Quality Score", "Marketing Score",
+        "Decision Maker", "DM Title", "DM Email", "DM Phone", "DM LinkedIn",
+    ])
+    for company in rows:
+        exec_row = conn.execute(
+            """
+            SELECT * FROM executives
+            WHERE company_id = ?
+            ORDER BY
+                CASE WHEN email IS NOT NULL THEN 0 ELSE 1 END,
+                contact_confidence DESC,
+                slot ASC
+            LIMIT 1
+            """,
+            (company["id"],),
+        ).fetchone()
+        ex = dict(exec_row) if exec_row else {}
+        dm_name = " ".join(p for p in (ex.get("first_name"), ex.get("last_name")) if p).strip()
+        writer.writerow([
+            company["name"],
+            company["website"] or "",
+            company["phone"] or "",
+            company["email"] or "",
+            company["linkedin_url"] or "",
+            company["street"] or "",
+            company["city"] or "",
+            company["state"] or "",
+            company["postal_code"] or "",
+            company["primary_naics"] or "",
+            company["naics_title"] or "",
+            company["employee_count"] if company["employee_count"] is not None else "",
+            company["annual_revenue"] if company["annual_revenue"] is not None else "",
+            company["quality_score"],
+            company["marketing_score"],
+            dm_name,
+            ex.get("title") or "",
+            ex.get("email") or "",
+            ex.get("direct_phone") or "",
+            ex.get("linkedin_url") or "",
+        ])
+
+    filename = f"leads_{state or 'all'}.csv"
+    return output.getvalue().encode("utf-8"), filename
+
+
+def update_candidate(conn: sqlite3.Connection, candidate_id: int, action: str) -> dict:
+    """Approve or reject an AI field candidate.  Approving promotes the value."""
+    if action not in ("approve", "reject"):
+        return {"error": "invalid_action", "message": "action must be 'approve' or 'reject'"}
+    candidate = conn.execute(
+        "SELECT * FROM ai_field_candidates WHERE id = ?", (candidate_id,)
+    ).fetchone()
+    if not candidate:
+        return {"error": "not_found"}
+
+    new_status = "approved" if action == "approve" else "rejected"
+    conn.execute("UPDATE ai_field_candidates SET status = ? WHERE id = ?", (new_status, candidate_id))
+
+    if action == "approve":
+        ctype = candidate["candidate_type"]
+        company_id = candidate["company_id"]
+        confidence = max(float(candidate["confidence"] or 0), 0.85)
+        source_url = candidate["source_url"]
+
+        if ctype == "company_field":
+            field = candidate["field_name"]
+            value = candidate["field_value"]
+            if field in COMPANY_EDITABLE_FIELDS and value:
+                if field == "website":
+                    value = clean_url(value) or value
+                promote_company_field(conn, company_id, field, value, confidence, "manual_candidate_review", source_url)
+
+        elif ctype == "executive":
+            try:
+                data = json.loads(candidate["field_value"])
+                first_name = data.get("first_name") or ""
+                last_name = data.get("last_name") or ""
+                if first_name and last_name:
+                    upsert_executive_person(
+                        conn, company_id, first_name, last_name,
+                        data.get("title"), data.get("email"), data.get("direct_phone"),
+                        data.get("linkedin_url"), confidence, "manual_candidate_review", source_url,
+                    )
+            except (json.JSONDecodeError, KeyError, ValueError):
+                pass
+
+        elif ctype == "location":
+            try:
+                data = json.loads(candidate["field_value"])
+                if data.get("city") and data.get("state"):
+                    conn.execute(
+                        """
+                        INSERT INTO locations (
+                            company_id, street, city, state, postal_code, country, confidence, source
+                        )
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        (
+                            company_id,
+                            empty_to_none(data.get("street")),
+                            data["city"],
+                            data["state"],
+                            empty_to_none(data.get("postal_code")),
+                            empty_to_none(data.get("country")) or "US",
+                            confidence,
+                            "manual_candidate_review",
+                        ),
+                    )
+            except (json.JSONDecodeError, KeyError):
+                pass
+
+        q_score, q_grade = score_company(conn, company_id)
+        m_score, m_grade = score_marketing_readiness(conn, company_id)
+        conn.execute(
+            """
+            UPDATE companies
+            SET quality_score = ?, quality_grade = ?, marketing_score = ?, marketing_grade = ?,
+                updated_at = CURRENT_TIMESTAMP
+            WHERE id = ?
+            """,
+            (q_score, q_grade, m_score, m_grade, company_id),
+        )
+
+    conn.commit()
+    return {"ok": True, "status": new_status}
 
 
 def dumps(payload: dict) -> bytes:

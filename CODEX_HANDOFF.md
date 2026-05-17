@@ -10,13 +10,47 @@ Path:
 /Users/matthewferring/Documents/Codex/2026-05-14/naics_data
 ```
 
-Current active branch:
+## Branches
 
-```text
-feature/ai-website-extraction
+| Branch | Status | Contents |
+|---|---|---|
+| `feature/ai-website-extraction` | ahead of origin | AI website discovery/extraction work |
+| `feature/lead-quality-improvements` | new local branch | Lead quality + email discovery improvements (see below) |
+
+Always push before switching machines:
+
+```bash
+git push -u origin feature/lead-quality-improvements
 ```
 
-This branch is ahead of origin and contains the AI website discovery/extraction work.
+## Primary Goal
+
+Find direct email addresses for decision makers (owner/CEO/president) at each company and produce high-quality marketing leads. General company data (phone, address, revenue, size) is also collected and scored.
+
+## Changes in `feature/lead-quality-improvements`
+
+### Bug Fixes
+- **`website_discovery.py`**: `DEFAULT_DISCOVERY_MODEL` was `"gpt-5.4-mini"` (nonexistent). Fixed to `"gpt-4o-mini"`. Website discovery was silently failing on every run.
+
+### Shared Constant
+- **`db.py`**: `BAD_HOST_FRAGMENTS` moved here as a `frozenset`. Both `ai_extract.py` and `website_discovery.py` import from `db` instead of maintaining their own copies. The set now includes `fastline.com` and `localsearch.com` in both contexts (previously only in `ai_extract`).
+
+### Email Discovery Improvements (Primary Goal)
+- **AI extraction prompt** (`ai_extract.py`): Added explicit instruction to prioritize finding the top-level decision maker (owner/CEO/president) and their direct email on contact/team/leadership pages.
+- **Crawl queue priority** (`ai_extract.py`): Links to `/contact`, `/team`, `/leadership`, `/staff`, `/people`, `/about` pages are now inserted at the *front* of the crawl queue so they are fetched before the page budget runs out.
+- **Spider sitemap discovery** (`spider.py`): Before each crawl, the spider now fetches `/sitemap.xml` and parses it for contact/team/leadership URLs to seed the priority queue.
+- **Spider contact-page seeding** (`spider.py`): Common contact-path guesses (`/contact`, `/about`, `/team`, etc.) are injected into the crawl queue immediately after the homepage so they are visited early.
+- **Email pattern inference** (`spider.py`): Added `last.first@`, `lastfi@`, `last_first@` patterns to both `infer_email_patterns` and `strongest_pattern`. Direct match set in `best_executive_email` extended to cover `last.first`, `lastfi`, `last_first`.
+
+### Reliability Improvements
+- **OpenAI retry logic** (`ai_extract.py` — shared via `_call_openai_api`): All OpenAI API calls now retry up to 3 times with exponential backoff on 429/5xx errors. `website_discovery.py` uses the same helper.
+- **Rate limiting** (`website_discovery.py`): 0.5s delay added between `verify_candidate` calls to avoid triggering rate limits on small business sites.
+
+### New Features
+- **Export CSV** (`GET /api/export-csv`): Exports filtered companies (respects all current UI filters) as a CSV with company fields + primary decision maker columns (name, title, email, phone, LinkedIn). Triggered by the new **Export CSV** button in the results bar. Sorted by marketing score descending.
+- **Candidate review UI** (company profile page): AI extraction candidates now show **Approve** / **Reject** buttons. Approving a `company_field` candidate promotes the value. Approving an `executive` candidate upserts the executive record. Approving a `location` candidate inserts the address. Scores are recalculated on approval.
+- **Spider background job**: `POST /api/spider` now runs in a background thread with `job_id` / polling like `website-discover` and `ai-extract`. The UI shows a live progress bar instead of hanging.
+- **Spider progress callback** (`spider.py`): `spider_companies` now accepts an optional `progress` callback used by the background job thread.
 
 ## How To Run
 
@@ -98,17 +132,30 @@ UI:
 - Stores field candidates in `ai_field_candidates`.
 - With `--promote`, promotes high-confidence non-conflicting fields.
 
-## Recent UI/API Additions
-
-Server endpoints:
+## API Endpoints
 
 ```text
-POST /api/website-discover
-POST /api/ai-extract
-GET  /api/jobs/<job_id>
+GET  /api/companies            filtered company list
+GET  /api/companies/<id>       full company detail
+GET  /api/stats                dashboard summary stats
+GET  /api/export-csv           download filtered leads as CSV (same filters as list)
+GET  /api/jobs/<job_id>        poll background job status
+
+POST /api/import-csv           import a CSV file
+POST /api/spider               run website spider (background job)
+POST /api/website-discover     run website discovery (background job)
+POST /api/ai-extract           run AI extraction (background job)
+POST /api/edgar                run SEC EDGAR enrichment (synchronous)
+
+PATCH /api/companies/<id>      edit a company field
+PATCH /api/executives/<id>     edit an executive field
+PATCH /api/candidates/<id>     approve or reject an AI extraction candidate
+                               body: {"action": "approve"|"reject"}
 ```
 
-Jobs run in background threads and are tracked in memory in `business_intel/server.py`.
+All background jobs (`spider`, `website-discover`, `ai-extract`) return `{"job_id": "...", "status": "running"}`.
+Poll `GET /api/jobs/<job_id>` every 1–2 seconds; `status` becomes `"completed"` or `"failed"`.
+Jobs are tracked in memory in `business_intel/server.py` — restarting the server loses job history (completions are also written to `enrichment_jobs` table).
 
 UI files changed:
 

@@ -816,3 +816,18 @@ tr.selected td {
     position: static;
   }
 }
+
+
+/* Candidate review panel */
+.candidate-row { border-left: 3px solid var(--line); padding-left: 8px; }
+.candidate-approved { border-left-color: var(--good); background: #f0fdf4; }
+.candidate-rejected { border-left-color: var(--bad); background: #fff5f5; opacity: 0.7; }
+.candidate-header { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
+.candidate-value { font-weight: 600; margin: 2px 0 4px; }
+.candidate-actions { display: flex; gap: 8px; align-items: center; margin-top: 4px; flex-wrap: wrap; }
+.candidate-approve { background: var(--good); color: #fff; border: none; border-radius: 4px; padding: 2px 10px; cursor: pointer; font-size: 12px; }
+.candidate-reject  { background: var(--bad);  color: #fff; border: none; border-radius: 4px; padding: 2px 10px; cursor: pointer; font-size: 12px; }
+.candidate-approve:disabled, .candidate-reject:disabled { opacity: 0.6; cursor: default; }
+
+/* Export CSV button in result bar */
+.resultbar { display: flex; align-items: center; gap: 12px; }

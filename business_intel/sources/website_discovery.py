@@ -6,6 +6,7 @@ import os
 import re
 import sqlite3
 import ssl
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -13,12 +14,13 @@ from dataclasses import dataclass
 from html import unescape
 from typing import Any, Callable
 
-from business_intel.db import clean_url, empty_to_none, promote_company_field
-from business_intel.sources.ai_extract import OPENAI_URL, openai_ssl_context
+from business_intel.db import BAD_HOST_FRAGMENTS, clean_url, empty_to_none, promote_company_field
+from business_intel.sources.ai_extract import OPENAI_URL, _call_openai_api, openai_ssl_context
 from business_intel.sources.spider import fetch_page
 
 SEARCH_URL = "https://html.duckduckgo.com/html/"
-DEFAULT_DISCOVERY_MODEL = os.environ.get("BUSINESS_INTEL_DISCOVERY_MODEL", "gpt-5.4-mini")
+DEFAULT_DISCOVERY_MODEL = os.environ.get("BUSINESS_INTEL_DISCOVERY_MODEL", "gpt-4o-mini")
+VERIFY_DELAY = 0.5  # seconds between candidate verification requests to avoid rate-limiting
 FETCH_ERRORS = (
     urllib.error.URLError,
     TimeoutError,
@@ -37,12 +39,6 @@ GENERIC_TERMS = {
     "the", "and", "of", "for", "in", "ia", "iowa", "des", "moines",
     "urbandale", "grimes", "waukee", "council", "bluffs", "cedar", "rapids",
 }
-BAD_HOST_FRAGMENTS = {
-    "facebook.com", "linkedin.com", "instagram.com", "twitter.com", "x.com",
-    "youtube.com", "yelp.com", "bbb.org", "chamberofcommerce.com", "mapquest.com",
-    "dnb.com", "zoominfo.com", "apollo.io", "buzzfile.com", "opencorporates.com",
-}
-
 
 @dataclass
 class WebsiteCandidate:
@@ -152,8 +148,7 @@ def discover_websites(
 
 
 def search_websites_with_ai(company: sqlite3.Row, model: str) -> tuple[list[WebsiteCandidate], dict[str, int]]:
-    api_key = os.environ.get("OPENAI_API_KEY")
-    if not api_key:
+    if not os.environ.get("OPENAI_API_KEY"):
         raise RuntimeError("OPENAI_API_KEY is required when --use-ai is set")
     payload = {
         "model": model,
@@ -185,18 +180,7 @@ def search_websites_with_ai(company: sqlite3.Row, model: str) -> tuple[list[Webs
         ),
         "max_output_tokens": 1800,
     }
-    request = urllib.request.Request(
-        OPENAI_URL,
-        data=json.dumps(payload).encode("utf-8"),
-        headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
-        method="POST",
-    )
-    try:
-        with urllib.request.urlopen(request, timeout=90, context=openai_ssl_context()) as response:
-            raw = json.loads(response.read().decode("utf-8"))
-    except urllib.error.HTTPError as exc:
-        detail = exc.read().decode("utf-8", errors="replace")
-        raise RuntimeError(f"OpenAI API request failed: {exc.code} {detail[:500]}") from exc
+    raw = _call_openai_api(payload, timeout=90)
     text = response_text(raw)
     if not text:
         return [], token_usage(raw)
@@ -279,6 +263,7 @@ def find_candidates(company: sqlite3.Row, search_web: bool, allow_insecure_tls: 
             candidates.append(candidate)
         elif verbose:
             print(f"{company['id']} {company['name']}: rejected {url}")
+        time.sleep(VERIFY_DELAY)
     return sorted(candidates, key=lambda item: item.confidence, reverse=True)
 
 
@@ -384,8 +369,7 @@ def score_page(company: sqlite3.Row, url: str, title: str, text: str) -> float:
 
 
 def rank_with_ai(company: sqlite3.Row, candidates: list[WebsiteCandidate], model: str) -> list[WebsiteCandidate]:
-    api_key = os.environ.get("OPENAI_API_KEY")
-    if not api_key:
+    if not os.environ.get("OPENAI_API_KEY"):
         raise RuntimeError("OPENAI_API_KEY is required when --use-ai is set")
     payload = {
         "model": model,
@@ -442,18 +426,7 @@ def rank_with_ai(company: sqlite3.Row, candidates: list[WebsiteCandidate], model
         },
         "max_output_tokens": 1200,
     }
-    request = urllib.request.Request(
-        OPENAI_URL,
-        data=json.dumps(payload).encode("utf-8"),
-        headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
-        method="POST",
-    )
-    try:
-        with urllib.request.urlopen(request, timeout=60, context=openai_ssl_context()) as response:
-            raw = json.loads(response.read().decode("utf-8"))
-    except urllib.error.HTTPError as exc:
-        detail = exc.read().decode("utf-8", errors="replace")
-        raise RuntimeError(f"OpenAI API request failed: {exc.code} {detail[:300]}") from exc
+    raw = _call_openai_api(payload, timeout=60)
     text = response_text(raw)
     if not text:
         return candidates

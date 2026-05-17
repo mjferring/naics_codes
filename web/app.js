@@ -320,29 +320,13 @@ function setEdgarStatus(message, tone) {
 
 async function runSpider(event) {
   event.preventDefault();
-  const rawLimit = $("spiderLimit").value.trim();
   const payload = {
     naics: $("naics").value.trim(),
     state: $("state").value.trim(),
-    limit: rawLimit !== "" ? parseInt(rawLimit, 10) : null,
-    max_pages: $("spiderMaxPages").value,
+    limit: numberOrNull($("spiderLimit").value),
+    max_pages: numberOrNull($("spiderMaxPages").value) || 5,
   };
-  setSpiderStatus("Spider is running. This can take a bit...", "");
-  const res = await fetch("/api/spider", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(payload),
-  });
-  const data = await res.json();
-  if (!res.ok) {
-    setSpiderStatus(data.message || "Spider run failed.", "error");
-    return;
-  }
-  setSpiderStatus(
-    `Spidered ${number(data.companies)} companies, visited ${number(data.pages_seen)} pages, added ${number(data.findings_added)} findings.`,
-    "success"
-  );
-  await reload();
+  await startJob("/api/spider", payload, "spider");
 }
 
 async function runWebsiteDiscovery(event) {
@@ -430,9 +414,9 @@ function setImportStatus(message, tone) {
   $("importStatus").className = `import-status ${tone || ""}`.trim();
 }
 
-function setSpiderStatus(message, tone) {
-  $("spiderStatus").textContent = message;
-  $("spiderStatus").className = `import-status ${tone || ""}`.trim();
+function exportCsv() {
+  const p = params();
+  window.location.href = `/api/export-csv?${p.toString()}`;
 }
 
 $("importForm").addEventListener("submit", importCsv);
@@ -442,6 +426,7 @@ $("websiteDiscoverForm").addEventListener("submit", runWebsiteDiscovery);
 $("aiExtractForm").addEventListener("submit", runAiExtract);
 $("apply").addEventListener("click", reload);
 $("refresh").addEventListener("click", reload);
+$("exportCsv").addEventListener("click", exportCsv);
 ["q", "naics", "state", "min_score", "min_marketing"].forEach((id) => {
   $(id).addEventListener("keydown", (event) => {
     if (event.key === "Enter") reload();
