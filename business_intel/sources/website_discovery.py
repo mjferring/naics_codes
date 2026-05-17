@@ -11,7 +11,7 @@ import urllib.parse
 import urllib.request
 from dataclasses import dataclass
 from html import unescape
-from typing import Any
+from typing import Any, Callable
 
 from business_intel.db import clean_url, empty_to_none, promote_company_field
 from business_intel.sources.ai_extract import OPENAI_URL, openai_ssl_context
@@ -65,13 +65,17 @@ def discover_websites(
     verbose: bool = False,
     model: str = DEFAULT_DISCOVERY_MODEL,
     search_first_ai: bool = True,
+    progress: Callable[[dict[str, Any]], None] | None = None,
 ) -> tuple[int, int, int]:
     checked = 0
     stored = 0
     promoted = 0
-    for company_id in company_ids:
+    total = len(company_ids)
+    for index, company_id in enumerate(company_ids, start=1):
         company = conn.execute("SELECT * FROM company_search WHERE id = ?", (company_id,)).fetchone()
         if not company:
+            if progress:
+                progress({"current": index, "total": total, "company_id": company_id, "status": "skipped"})
             continue
         checked += 1
         run_id = start_run(conn, company_id, model if use_ai else "website-discovery")
@@ -113,10 +117,36 @@ def discover_websites(
                     print(f"{company_id} {company['name']}: {best.url} confidence {best.confidence:.2f}")
                 else:
                     print(f"{company_id} {company['name']}: no website candidate found")
+            if progress:
+                progress(
+                    {
+                        "current": index,
+                        "total": total,
+                        "company_id": company_id,
+                        "company_name": company["name"],
+                        "status": "completed",
+                        "candidates_added": stored,
+                        "promoted": promoted,
+                        "message": f"Best candidate: {best.url} ({best.confidence:.2f})" if best else "No website candidate found",
+                    }
+                )
         except Exception as exc:
             finish_run(conn, run_id, "failed", 0, 0, None, None, str(exc)[:500])
             if verbose:
                 print(f"{company_id} {company['name']}: discovery failed: {exc}")
+            if progress:
+                progress(
+                    {
+                        "current": index,
+                        "total": total,
+                        "company_id": company_id,
+                        "company_name": company["name"],
+                        "status": "failed",
+                        "candidates_added": stored,
+                        "promoted": promoted,
+                        "message": str(exc)[:200],
+                    }
+                )
     conn.commit()
     return checked, stored, promoted
 

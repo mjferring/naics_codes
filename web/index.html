@@ -58,6 +58,48 @@
             <div class="import-status" id="spiderStatus">Uses current NAICS and state filters.</div>
           </form>
 
+          <form class="spider-panel" id="websiteDiscoverForm">
+            <strong>Fix Websites</strong>
+            <label>
+              Limit
+              <input id="websiteDiscoverLimit" type="number" min="1" placeholder="Current filter">
+            </label>
+            <label class="check-label">
+              <input id="websiteDiscoverPromote" type="checkbox" checked>
+              Promote high-confidence websites
+            </label>
+            <button type="submit">Find Official Websites</button>
+            <div class="job-progress" id="websiteDiscoverProgress" hidden>
+              <div class="job-progress-bar"><span></span></div>
+              <div class="import-status" id="websiteDiscoverStatus">Waiting.</div>
+            </div>
+          </form>
+
+          <form class="spider-panel" id="aiExtractForm">
+            <strong>Improve From Websites</strong>
+            <label>
+              Limit
+              <input id="aiExtractLimit" type="number" min="1" placeholder="Current filter">
+            </label>
+            <label>
+              Max pages each
+              <input id="aiExtractMaxPages" type="number" min="1" max="25" value="5">
+            </label>
+            <label class="check-label">
+              <input id="aiExtractPromote" type="checkbox" checked>
+              Promote high-confidence fields
+            </label>
+            <label class="check-label">
+              <input id="aiExtractInsecureTls" type="checkbox" checked>
+              Allow broken TLS
+            </label>
+            <button type="submit">Run AI Extraction</button>
+            <div class="job-progress" id="aiExtractProgress" hidden>
+              <div class="job-progress-bar"><span></span></div>
+              <div class="import-status" id="aiExtractStatus">Waiting.</div>
+            </div>
+          </form>
+
           <label>
             Search
             <input id="q" type="search" placeholder="Company, city, website">

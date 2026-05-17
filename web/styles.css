@@ -169,6 +169,31 @@ main {
   font-weight: 700;
 }
 
+.job-progress {
+  display: grid;
+  gap: 6px;
+}
+
+.job-progress[hidden] {
+  display: none;
+}
+
+.job-progress-bar {
+  height: 8px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: #dbe4ef;
+}
+
+.job-progress-bar span {
+  display: block;
+  width: 0;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--accent);
+  transition: width 0.2s ease;
+}
+
 label {
   display: grid;
   gap: 5px;
@@ -176,6 +201,18 @@ label {
   font-size: 12px;
   font-weight: 700;
   text-transform: uppercase;
+}
+
+.check-label {
+  display: flex;
+  grid-template-columns: none;
+  align-items: center;
+  gap: 8px;
+  text-transform: none;
+}
+
+.check-label input {
+  width: auto;
 }
 
 input,

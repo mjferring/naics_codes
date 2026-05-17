@@ -9,7 +9,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Callable
 
 from business_intel.db import clean_url, empty_to_none, promote_company_field, upsert_executive_person
 from business_intel.quality import score_company, score_marketing_readiness
@@ -184,16 +184,20 @@ def ai_extract_companies(
     promote: bool = False,
     verbose: bool = False,
     allow_insecure_tls: bool = False,
+    progress: Callable[[dict[str, Any]], None] | None = None,
 ) -> tuple[int, int, int]:
     if not os.environ.get("OPENAI_API_KEY"):
         raise RuntimeError("OPENAI_API_KEY is required to run AI extraction")
     checked = 0
     pages_seen = 0
     candidates_added = 0
-    for company_id in company_ids:
+    total = len(company_ids)
+    for index, company_id in enumerate(company_ids, start=1):
         pages: list[AiPage] = []
         company = conn.execute("SELECT * FROM companies WHERE id = ?", (company_id,)).fetchone()
         if not company or not company["website"]:
+            if progress:
+                progress({"current": index, "total": total, "company_id": company_id, "status": "skipped"})
             continue
         checked += 1
         run_id = start_run(conn, company_id, model)
@@ -204,6 +208,19 @@ def ai_extract_companies(
                 print(f"{company['id']} {company['name']}: " + "; ".join(crawl_errors[:3]))
             if not pages:
                 finish_run(conn, run_id, "skipped", 0, 0, None, None, "No website pages could be fetched")
+                if progress:
+                    progress(
+                        {
+                            "current": index,
+                            "total": total,
+                            "company_id": company_id,
+                            "company_name": company["name"],
+                            "status": "skipped",
+                            "pages_seen": pages_seen,
+                            "candidates_added": candidates_added,
+                            "message": "No website pages could be fetched",
+                        }
+                    )
                 continue
             extraction, usage = extract_with_openai(company, pages, model)
             added = store_candidates(conn, run_id, company_id, extraction)
@@ -219,10 +236,36 @@ def ai_extract_companies(
                 usage.get("output_tokens"),
                 f"Promoted {promoted} candidates" if promote else "Stored candidates for review",
             )
+            if progress:
+                progress(
+                    {
+                        "current": index,
+                        "total": total,
+                        "company_id": company_id,
+                        "company_name": company["name"],
+                        "status": "completed",
+                        "pages_seen": pages_seen,
+                        "candidates_added": candidates_added,
+                        "message": f"Promoted {promoted} candidates" if promote else "Stored candidates for review",
+                    }
+                )
         except Exception as exc:
             if verbose:
                 print(f"{company['id']} {company['name']}: AI extraction failed after {len(pages)} pages: {exc}")
             finish_run(conn, run_id, "failed", len(pages), 0, None, None, str(exc)[:500])
+            if progress:
+                progress(
+                    {
+                        "current": index,
+                        "total": total,
+                        "company_id": company_id,
+                        "company_name": company["name"],
+                        "status": "failed",
+                        "pages_seen": pages_seen,
+                        "candidates_added": candidates_added,
+                        "message": str(exc)[:200],
+                    }
+                )
     conn.commit()
     return checked, pages_seen, candidates_added
 

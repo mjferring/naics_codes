@@ -3,18 +3,26 @@ from __future__ import annotations
 import json
 import mimetypes
 import sys
+import threading
+import uuid
+from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlparse
 
 from business_intel import api
 from business_intel.db import connect, init_db
+from business_intel.sources.ai_extract import DEFAULT_MODEL as DEFAULT_AI_MODEL
+from business_intel.sources.ai_extract import ai_extract_companies
 from business_intel.sources.csv_import import import_csv_text
 from business_intel.sources.sec_edgar import enrich_from_edgar, load_company_tickers
 from business_intel.sources.spider import spider_companies
+from business_intel.sources.website_discovery import DEFAULT_DISCOVERY_MODEL, discover_websites
 
 ROOT = Path(__file__).resolve().parent.parent
 STATIC = ROOT / "web"
+JOBS: dict[str, dict] = {}
+JOBS_LOCK = threading.Lock()
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -43,6 +51,16 @@ class Handler(BaseHTTPRequestHandler):
             with connect(self.db_path) as conn:
                 self.json(api.stats(conn))
             return
+        if parsed.path.startswith("/api/jobs/"):
+            job_id = parsed.path.rsplit("/", 1)[-1]
+            with JOBS_LOCK:
+                job = JOBS.get(job_id)
+                payload = dict(job) if job else None
+            if not payload:
+                self.json({"error": "not_found"}, 404)
+                return
+            self.json(payload)
+            return
         if parsed.path.startswith("/company/"):
             self.static("/company.html")
             return
@@ -58,6 +76,12 @@ class Handler(BaseHTTPRequestHandler):
             return
         if parsed.path == "/api/edgar":
             self.run_edgar()
+            return
+        if parsed.path == "/api/website-discover":
+            self.start_website_discovery()
+            return
+        if parsed.path == "/api/ai-extract":
+            self.start_ai_extract()
             return
         self.send_error(404)
 
@@ -187,6 +211,78 @@ class Handler(BaseHTTPRequestHandler):
             return
         self.json({"companies_checked": seen, "intel_added": added})
 
+    def start_website_discovery(self) -> None:
+        try:
+            payload = self.read_json_payload()
+            naics = clean_filter(payload.get("naics"))
+            state = clean_filter(payload.get("state"))
+            limit = positive_int_or_none(payload.get("limit"))
+            include_existing = bool(payload.get("include_existing", True))
+            use_ai = bool(payload.get("use_ai", True))
+            promote = bool(payload.get("promote", True))
+            allow_insecure_tls = bool(payload.get("allow_insecure_tls", False))
+            model = clean_filter(payload.get("model")) or DEFAULT_DISCOVERY_MODEL
+        except (json.JSONDecodeError, UnicodeDecodeError, ValueError) as exc:
+            self.json({"error": "invalid_request", "message": str(exc)}, 400)
+            return
+
+        job_id = create_job("website_discovery", "Website discovery")
+        thread = threading.Thread(
+            target=run_website_discovery_job,
+            args=(
+                job_id,
+                self.db_path,
+                {
+                    "naics": naics,
+                    "state": state,
+                    "limit": limit,
+                    "include_existing": include_existing,
+                    "use_ai": use_ai,
+                    "promote": promote,
+                    "allow_insecure_tls": allow_insecure_tls,
+                    "model": model,
+                },
+            ),
+            daemon=True,
+        )
+        thread.start()
+        self.json({"job_id": job_id, "status": "running"}, 202)
+
+    def start_ai_extract(self) -> None:
+        try:
+            payload = self.read_json_payload()
+            naics = clean_filter(payload.get("naics"))
+            state = clean_filter(payload.get("state"))
+            limit = positive_int_or_none(payload.get("limit"))
+            max_pages = max(int(payload.get("max_pages") or 5), 1)
+            promote = bool(payload.get("promote", True))
+            allow_insecure_tls = bool(payload.get("allow_insecure_tls", True))
+            model = clean_filter(payload.get("model")) or DEFAULT_AI_MODEL
+        except (json.JSONDecodeError, UnicodeDecodeError, ValueError) as exc:
+            self.json({"error": "invalid_request", "message": str(exc)}, 400)
+            return
+
+        job_id = create_job("ai_extract", "AI website extraction")
+        thread = threading.Thread(
+            target=run_ai_extract_job,
+            args=(
+                job_id,
+                self.db_path,
+                {
+                    "naics": naics,
+                    "state": state,
+                    "limit": limit,
+                    "max_pages": max_pages,
+                    "promote": promote,
+                    "allow_insecure_tls": allow_insecure_tls,
+                    "model": model,
+                },
+            ),
+            daemon=True,
+        )
+        thread.start()
+        self.json({"job_id": job_id, "status": "running"}, 202)
+
     def update_field(self, company_id: int) -> None:
         length = int(self.headers.get("Content-Length", "0"))
         try:
@@ -201,6 +297,10 @@ class Handler(BaseHTTPRequestHandler):
             self.json({"error": "invalid_request", "message": str(exc)}, 400)
             return
         self.json(result, 400 if "error" in result else 200)
+
+    def read_json_payload(self) -> dict:
+        length = int(self.headers.get("Content-Length", "0"))
+        return json.loads(self.rfile.read(length).decode("utf-8")) if length else {}
 
     def update_executive(self, executive_id: int) -> None:
         length = int(self.headers.get("Content-Length", "0"))
@@ -265,6 +365,168 @@ def clean_filter(value: object) -> str | None:
     return text or None
 
 
+def positive_int_or_none(value: object) -> int | None:
+    if value in (None, "", 0):
+        return None
+    parsed = int(value)
+    return parsed if parsed > 0 else None
+
+
+def now_iso() -> str:
+    return datetime.utcnow().replace(microsecond=0).isoformat() + "Z"
+
+
+def create_job(kind: str, label: str) -> str:
+    job_id = uuid.uuid4().hex
+    with JOBS_LOCK:
+        JOBS[job_id] = {
+            "id": job_id,
+            "kind": kind,
+            "label": label,
+            "status": "running",
+            "current": 0,
+            "total": 0,
+            "percent": 0,
+            "message": "Starting",
+            "started_at": now_iso(),
+            "finished_at": None,
+            "result": None,
+            "error": None,
+        }
+    return job_id
+
+
+def update_job(job_id: str, **updates) -> None:
+    with JOBS_LOCK:
+        job = JOBS.get(job_id)
+        if not job:
+            return
+        job.update(updates)
+        total = int(job.get("total") or 0)
+        current = int(job.get("current") or 0)
+        job["percent"] = round(current / total * 100) if total else 0
+
+
+def run_website_discovery_job(job_id: str, db_path: Path, options: dict) -> None:
+    try:
+        with connect(db_path) as conn:
+            init_db(conn)
+            company_ids = select_company_ids_for_discovery(
+                conn,
+                options["naics"],
+                options["state"],
+                options["limit"],
+                options["include_existing"],
+            )
+            update_job(job_id, total=len(company_ids), message=f"Selected {len(company_ids)} companies")
+
+            def progress(update: dict) -> None:
+                update_job(
+                    job_id,
+                    current=update.get("current", 0),
+                    total=update.get("total", len(company_ids)),
+                    message=update.get("message") or update.get("status") or "Working",
+                    latest=update,
+                )
+
+            checked, stored, promoted = discover_websites(
+                conn,
+                company_ids,
+                search_web=True,
+                use_ai=options["use_ai"],
+                promote=options["promote"],
+                allow_insecure_tls=options["allow_insecure_tls"],
+                verbose=False,
+                model=options["model"],
+                search_first_ai=True,
+                progress=progress,
+            )
+            conn.execute(
+                """
+                INSERT INTO enrichment_jobs (
+                    connector, status, filters_json, finished_at, records_seen, records_changed, message
+                )
+                VALUES (?, ?, ?, CURRENT_TIMESTAMP, ?, ?, ?)
+                """,
+                (
+                    "website_discovery",
+                    "completed",
+                    json.dumps(options),
+                    checked,
+                    stored,
+                    f"Promoted {promoted} website candidates from browser",
+                ),
+            )
+            conn.commit()
+        update_job(
+            job_id,
+            status="completed",
+            current=checked,
+            total=checked,
+            message=f"Checked {checked}, stored {stored}, promoted {promoted}",
+            result={"checked": checked, "stored": stored, "promoted": promoted},
+            finished_at=now_iso(),
+        )
+    except Exception as exc:
+        update_job(job_id, status="failed", error=str(exc), message=str(exc), finished_at=now_iso())
+
+
+def run_ai_extract_job(job_id: str, db_path: Path, options: dict) -> None:
+    try:
+        with connect(db_path) as conn:
+            init_db(conn)
+            company_ids = select_company_ids(conn, options["naics"], options["state"], options["limit"])
+            update_job(job_id, total=len(company_ids), message=f"Selected {len(company_ids)} companies")
+
+            def progress(update: dict) -> None:
+                update_job(
+                    job_id,
+                    current=update.get("current", 0),
+                    total=update.get("total", len(company_ids)),
+                    message=update.get("message") or update.get("status") or "Working",
+                    latest=update,
+                )
+
+            checked, pages_seen, candidates_added = ai_extract_companies(
+                conn,
+                company_ids,
+                model=options["model"],
+                max_pages=options["max_pages"],
+                promote=options["promote"],
+                verbose=False,
+                allow_insecure_tls=options["allow_insecure_tls"],
+                progress=progress,
+            )
+            conn.execute(
+                """
+                INSERT INTO enrichment_jobs (
+                    connector, status, filters_json, finished_at, records_seen, records_changed, message
+                )
+                VALUES (?, ?, ?, CURRENT_TIMESTAMP, ?, ?, ?)
+                """,
+                (
+                    "ai_website_extraction",
+                    "completed",
+                    json.dumps(options),
+                    pages_seen,
+                    candidates_added,
+                    f"AI extraction checked {checked} companies from browser",
+                ),
+            )
+            conn.commit()
+        update_job(
+            job_id,
+            status="completed",
+            current=checked,
+            total=checked,
+            message=f"Checked {checked}, read {pages_seen} pages, stored {candidates_added} candidates",
+            result={"checked": checked, "pages_seen": pages_seen, "candidates_added": candidates_added},
+            finished_at=now_iso(),
+        )
+    except Exception as exc:
+        update_job(job_id, status="failed", error=str(exc), message=str(exc), finished_at=now_iso())
+
+
 def static_target(path: str) -> Path | None:
     normalized = "/" + path.strip("/")
     index_paths = {
@@ -325,4 +587,32 @@ def select_company_ids(conn, naics: str | None, state: str | None, limit: int | 
             f"SELECT id FROM company_search WHERE {' AND '.join(where)} ORDER BY quality_score ASC",
             params,
         ).fetchall()
+    return [int(row["id"]) for row in rows]
+
+
+def select_company_ids_for_discovery(
+    conn,
+    naics: str | None,
+    state: str | None,
+    limit: int | None,
+    include_existing: bool,
+) -> list[int]:
+    where: list[str] = []
+    params: list[str] = []
+    if not include_existing:
+        where.append("website IS NULL")
+    if naics:
+        where.append("primary_naics LIKE ?")
+        params.append(f"{naics}%")
+    if state:
+        where.append("state = ?")
+        params.append(state.upper())
+    where_sql = "WHERE " + " AND ".join(where) if where else ""
+    limit_sql = "LIMIT ?" if limit else ""
+    if limit:
+        params.append(str(limit))
+    rows = conn.execute(
+        f"SELECT id FROM company_search {where_sql} ORDER BY quality_score ASC, name COLLATE NOCASE {limit_sql}",
+        params,
+    ).fetchall()
     return [int(row["id"]) for row in rows]

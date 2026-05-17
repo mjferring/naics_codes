@@ -345,6 +345,86 @@ async function runSpider(event) {
   await reload();
 }
 
+async function runWebsiteDiscovery(event) {
+  event.preventDefault();
+  const payload = {
+    naics: $("naics").value.trim(),
+    state: $("state").value.trim(),
+    limit: numberOrNull($("websiteDiscoverLimit").value),
+    include_existing: true,
+    use_ai: true,
+    promote: $("websiteDiscoverPromote").checked,
+  };
+  await startJob("/api/website-discover", payload, "websiteDiscover");
+}
+
+async function runAiExtract(event) {
+  event.preventDefault();
+  const payload = {
+    naics: $("naics").value.trim(),
+    state: $("state").value.trim(),
+    limit: numberOrNull($("aiExtractLimit").value),
+    max_pages: numberOrNull($("aiExtractMaxPages").value) || 5,
+    promote: $("aiExtractPromote").checked,
+    allow_insecure_tls: $("aiExtractInsecureTls").checked,
+  };
+  await startJob("/api/ai-extract", payload, "aiExtract");
+}
+
+function numberOrNull(value) {
+  const textValue = String(value || "").trim();
+  return textValue ? Number(textValue) : null;
+}
+
+async function startJob(url, payload, prefix) {
+  setJobStatus(prefix, "Starting job...", "", 0);
+  const res = await fetch(url, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  const data = await res.json();
+  if (!res.ok) {
+    setJobStatus(prefix, data.message || "Job failed to start.", "error", 0);
+    return;
+  }
+  pollJob(data.job_id, prefix);
+}
+
+async function pollJob(jobId, prefix) {
+  const res = await fetch(`/api/jobs/${jobId}`);
+  const job = await res.json();
+  if (!res.ok) {
+    setJobStatus(prefix, "Could not read job progress.", "error", 0);
+    return;
+  }
+
+  const latest = job.latest || {};
+  const detail = latest.company_name ? ` · ${latest.company_name}` : "";
+  const count = job.total ? `${number(job.current)} / ${number(job.total)}` : "Starting";
+  setJobStatus(prefix, `${count} · ${job.message || job.status}${detail}`, job.status === "failed" ? "error" : "", job.percent || 0);
+
+  if (job.status === "running") {
+    window.setTimeout(() => pollJob(jobId, prefix), 1500);
+    return;
+  }
+
+  if (job.status === "completed") {
+    setJobStatus(prefix, job.message || "Job completed.", "success", 100);
+    await reload();
+  }
+}
+
+function setJobStatus(prefix, message, tone, percent) {
+  const progress = $(`${prefix}Progress`);
+  const status = $(`${prefix}Status`);
+  const fill = progress.querySelector(".job-progress-bar span");
+  progress.hidden = false;
+  status.textContent = message;
+  status.className = `import-status ${tone || ""}`.trim();
+  fill.style.width = `${Math.max(0, Math.min(percent || 0, 100))}%`;
+}
+
 function setImportStatus(message, tone) {
   $("importStatus").textContent = message;
   $("importStatus").className = `import-status ${tone || ""}`.trim();
@@ -358,6 +438,8 @@ function setSpiderStatus(message, tone) {
 $("importForm").addEventListener("submit", importCsv);
 $("edgarForm").addEventListener("submit", runEdgarEnrich);
 $("spiderForm").addEventListener("submit", runSpider);
+$("websiteDiscoverForm").addEventListener("submit", runWebsiteDiscovery);
+$("aiExtractForm").addEventListener("submit", runAiExtract);
 $("apply").addEventListener("click", reload);
 $("refresh").addEventListener("click", reload);
 ["q", "naics", "state", "min_score", "min_marketing"].forEach((id) => {
