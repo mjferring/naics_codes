@@ -483,7 +483,25 @@ tr.selected td {
 .profile-panel h2 {
   margin-bottom: 14px;
   font-size: 16px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
 }
+
+.panel-action-btn {
+  margin-left: auto;
+  padding: 3px 10px;
+  font-size: 12px;
+  font-weight: 500;
+  background: var(--accent-weak);
+  color: var(--accent);
+  border: 1px solid var(--accent);
+  border-radius: 5px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.panel-action-btn:hover { background: var(--accent); color: #fff; }
+.panel-action-btn:disabled { opacity: 0.55; cursor: default; }
 
 .profile-description {
   color: #344054;

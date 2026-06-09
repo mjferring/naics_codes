@@ -139,23 +139,43 @@ def spider_companies(
     company_ids: list[int],
     max_pages: int = 8,
     progress: Callable[[dict[str, Any]], None] | None = None,
+    verbose: bool = False,
 ) -> tuple[int, int]:
     pages_seen = 0
     findings_added = 0
     total = len(company_ids)
+    if verbose:
+        print(f"Spider: {total} companies selected (oldest-run first)")
     for index, company_id in enumerate(company_ids, start=1):
         run_id = start_run(conn, company_id)
         try:
             company = conn.execute("SELECT * FROM companies WHERE id = ?", (company_id,)).fetchone()
             if not company or not company["website"]:
+                if verbose:
+                    name = company["name"] if company else f"id={company_id}"
+                    print(f"[{index}/{total}] {name} — SKIP (no website)")
                 finish_run(conn, run_id, "skipped", 0, 0, "Company has no website")
                 if progress:
                     progress({"current": index, "total": total, "company_id": company_id, "status": "skipped"})
                 continue
-            seen, added = spider_company(conn, company, max_pages)
+
+            if verbose:
+                last_run_row = conn.execute(
+                    "SELECT MAX(finished_at) AS last_run FROM spider_runs"
+                    " WHERE company_id = ? AND status = 'completed' AND id != ?",
+                    (company_id, run_id),
+                ).fetchone()
+                last_run = last_run_row["last_run"] if last_run_row else None
+                last_str = f"last run {last_run}" if last_run else "never run"
+                print(f"\n[{index}/{total}] {company['name']} ({last_str})")
+                print(f"  website : {company['website']}")
+
+            seen, added = spider_company(conn, company, max_pages, verbose=verbose)
             pages_seen += seen
             findings_added += added
             finish_run(conn, run_id, "completed", seen, added, None)
+            if verbose:
+                print(f"  result  : {seen} pages crawled, {added} findings stored")
             if progress:
                 progress({
                     "current": index,
@@ -169,6 +189,8 @@ def spider_companies(
                 })
         except Exception as exc:  # Spider should keep moving across companies.
             finish_run(conn, run_id, "failed", 0, 0, str(exc)[:500])
+            if verbose:
+                print(f"  ERROR   : {exc}")
             if progress:
                 progress({
                     "current": index,
@@ -177,11 +199,13 @@ def spider_companies(
                     "status": "failed",
                     "message": str(exc)[:200],
                 })
+    if verbose:
+        print(f"\nDone. Total: {pages_seen} pages, {findings_added} findings across {total} companies.")
     conn.commit()
     return pages_seen, findings_added
 
 
-def spider_company(conn: sqlite3.Connection, company: sqlite3.Row, max_pages: int) -> tuple[int, int]:
+def spider_company(conn: sqlite3.Connection, company: sqlite3.Row, max_pages: int, verbose: bool = False) -> tuple[int, int]:
     seed = company["website"]
     if not seed:
         return 0, 0
@@ -192,6 +216,8 @@ def spider_company(conn: sqlite3.Connection, company: sqlite3.Row, max_pages: in
     # then heuristic guesses for common contact/team paths.
     sitemap_priority = fetch_sitemap_urls(seed)
     heuristic_priority = priority_seed_urls(seed)
+    if verbose and sitemap_priority:
+        print(f"  sitemap : {len(sitemap_priority)} priority URL(s) found")
     # Deduplicate while preserving order; sitemap URLs are higher confidence
     seen_seeds: set[str] = {seed}
     priority_seeds_list: list[str] = []
@@ -214,8 +240,12 @@ def spider_company(conn: sqlite3.Connection, company: sqlite3.Row, max_pages: in
         if pages_seen > 0:
             time.sleep(CRAWL_DELAY)
         try:
+            if verbose:
+                print(f"  fetch   : [{pages_seen + 1}/{max_pages}] {url}")
             page = fetch_page(url)
-        except (urllib.error.URLError, TimeoutError, ValueError, UnicodeDecodeError):
+        except (urllib.error.URLError, TimeoutError, ValueError, UnicodeDecodeError) as exc:
+            if verbose:
+                print(f"  skip    : {url} — {exc}")
             continue
 
         pages_seen += 1
@@ -236,6 +266,15 @@ def spider_company(conn: sqlite3.Connection, company: sqlite3.Row, max_pages: in
                 continue
             if host == base_host and link not in visited and should_follow(link):
                 queue.append(link)
+
+    if verbose:
+        all_text = " ".join(p.text for p in pages)
+        found_emails = sorted(set(EMAIL_RE.findall(all_text)))
+        found_phones = sorted(set(PHONE_RE.findall(all_text)))
+        if found_emails:
+            print(f"  emails  : {', '.join(found_emails[:5])}{' ...' if len(found_emails) > 5 else ''}")
+        if found_phones:
+            print(f"  phones  : {', '.join(found_phones[:3])}{' ...' if len(found_phones) > 3 else ''}")
 
     added = 0
     for finding in dedupe_findings(findings):

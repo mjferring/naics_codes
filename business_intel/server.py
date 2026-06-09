@@ -83,6 +83,9 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:
         parsed = urlparse(self.path)
+        if parsed.path == "/api/companies":
+            self.create_company()
+            return
         if parsed.path == "/api/import-csv":
             self.import_csv()
             return
@@ -128,6 +131,17 @@ class Handler(BaseHTTPRequestHandler):
             return
         self.send_error(404)
 
+    def create_company(self) -> None:
+        try:
+            payload = self.read_json_payload()
+            with connect(self.db_path) as conn:
+                init_db(conn)
+                result = api.create_company(conn, payload)
+        except (json.JSONDecodeError, UnicodeDecodeError, ValueError) as exc:
+            self.json({"error": "invalid_request", "message": str(exc)}, 400)
+            return
+        self.json(result, 400 if "error" in result else 201)
+
     def import_csv(self) -> None:
         length = int(self.headers.get("Content-Length", "0"))
         if length <= 0:
@@ -154,10 +168,17 @@ class Handler(BaseHTTPRequestHandler):
     def run_spider(self) -> None:
         try:
             payload = self.read_json_payload()
-            naics = clean_filter(payload.get("naics"))
-            state = clean_filter(payload.get("state"))
-            limit = positive_int_or_none(payload.get("limit"))
             max_pages = max(int(payload.get("max_pages") or 5), 1)
+            # Single-company mode: company_id bypasses the bulk selection query
+            raw_company_id = payload.get("company_id")
+            if raw_company_id is not None:
+                company_ids = [int(raw_company_id)]
+                options = {"company_ids": company_ids, "max_pages": max_pages}
+            else:
+                naics = clean_filter(payload.get("naics"))
+                state = clean_filter(payload.get("state"))
+                limit = positive_int_or_none(payload.get("limit"))
+                options = {"naics": naics, "state": state, "limit": limit, "max_pages": max_pages}
         except (json.JSONDecodeError, UnicodeDecodeError, ValueError) as exc:
             self.json({"error": "invalid_spider_request", "message": str(exc)}, 400)
             return
@@ -165,11 +186,7 @@ class Handler(BaseHTTPRequestHandler):
         job_id = create_job("spider", "Website spider")
         thread = threading.Thread(
             target=run_spider_job,
-            args=(
-                job_id,
-                self.db_path,
-                {"naics": naics, "state": state, "limit": limit, "max_pages": max_pages},
-            ),
+            args=(job_id, self.db_path, options),
             daemon=True,
         )
         thread.start()
@@ -485,7 +502,7 @@ def run_ai_extract_job(job_id: str, db_path: Path, options: dict) -> None:
     try:
         with connect(db_path) as conn:
             init_db(conn)
-            company_ids = select_company_ids(conn, options["naics"], options["state"], options["limit"])
+            company_ids = select_company_ids(conn, options["naics"], options["state"], options["limit"], run_table="ai_extraction_runs")
             update_job(job_id, total=len(company_ids), message=f"Selected {len(company_ids)} companies")
 
             def progress(update: dict) -> None:
@@ -541,7 +558,10 @@ def run_spider_job(job_id: str, db_path: Path, options: dict) -> None:
     try:
         with connect(db_path) as conn:
             init_db(conn)
-            company_ids = select_company_ids(conn, options["naics"], options["state"], options["limit"])
+            if "company_ids" in options:
+                company_ids = options["company_ids"]
+            else:
+                company_ids = select_company_ids(conn, options["naics"], options["state"], options["limit"], run_table="spider_runs")
             update_job(job_id, total=len(company_ids), message=f"Selected {len(company_ids)} companies")
 
             def progress(update: dict) -> None:
@@ -630,25 +650,54 @@ def select_company_ids_any(conn, naics: str | None, state: str | None, limit: in
     return [int(row["id"]) for row in rows]
 
 
-def select_company_ids(conn, naics: str | None, state: str | None, limit: int | None, offset: int = 0) -> list[int]:
-    where = ["website IS NOT NULL"]
+def select_company_ids(
+    conn,
+    naics: str | None,
+    state: str | None,
+    limit: int | None,
+    offset: int = 0,
+    run_table: str | None = None,
+) -> list[int]:
+    """Select company IDs with a website.
+
+    When *run_table* is given (e.g. ``'spider_runs'`` or ``'ai_extraction_runs'``),
+    companies are ordered by the date of their most recent completed run in that
+    table — oldest (or never-run) first.  This ensures each successive invocation
+    advances to a fresh batch rather than re-processing the same companies.
+    """
+    where = ["cs.website IS NOT NULL"]
     params: list = []
     if naics:
-        where.append("primary_naics LIKE ?")
+        where.append("cs.primary_naics LIKE ?")
         params.append(f"{naics}%")
     if state:
-        where.append("state = ?")
+        where.append("cs.state = ?")
         params.append(state.upper())
-    if limit:
-        rows = conn.execute(
-            f"SELECT id FROM company_search WHERE {' AND '.join(where)} ORDER BY quality_score ASC LIMIT ? OFFSET ?",
-            (*params, limit, offset),
-        ).fetchall()
+
+    where_sql = "WHERE " + " AND ".join(where)
+
+    if run_table:
+        # LEFT JOIN so companies never processed sort first (NULL < any date in SQLite ASC)
+        base = (
+            f"SELECT cs.id, MAX(r.finished_at) AS last_run"
+            f" FROM company_search cs"
+            f" LEFT JOIN {run_table} r ON r.company_id = cs.id AND r.status = 'completed'"
+            f" {where_sql}"
+            f" GROUP BY cs.id"
+            f" ORDER BY last_run ASC, cs.quality_score ASC"
+        )
     else:
-        rows = conn.execute(
-            f"SELECT id FROM company_search WHERE {' AND '.join(where)} ORDER BY quality_score ASC",
-            params,
-        ).fetchall()
+        base = (
+            f"SELECT cs.id"
+            f" FROM company_search cs"
+            f" {where_sql}"
+            f" ORDER BY cs.quality_score ASC"
+        )
+
+    if limit:
+        rows = conn.execute(f"{base} LIMIT ? OFFSET ?", (*params, limit, offset)).fetchall()
+    else:
+        rows = conn.execute(base, params).fetchall()
     return [int(row["id"]) for row in rows]
 
 

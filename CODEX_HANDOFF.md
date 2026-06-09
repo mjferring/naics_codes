@@ -42,6 +42,13 @@ Find direct email addresses for decision makers (owner/CEO/president) at each co
 - **Spider contact-page seeding** (`spider.py`): Common contact-path guesses (`/contact`, `/about`, `/team`, etc.) are injected into the crawl queue immediately after the homepage so they are visited early.
 - **Email pattern inference** (`spider.py`): Added `last.first@`, `lastfi@`, `last_first@` patterns to both `infer_email_patterns` and `strongest_pattern`. Direct match set in `best_executive_email` extended to cover `last.first`, `lastfi`, `last_first`.
 
+### Date-Stamped Company Selection (Always-On)
+Spider and AI extraction always select companies ordered by **oldest last-processed date first** (never-processed companies sort before any dated entry). This is hardwired — no flag required.
+
+Implementation (`cli.py`, `server.py` — `select_company_ids`): a `LEFT JOIN` against `spider_runs` or `ai_extraction_runs` (whichever is relevant) on `company_id AND status = 'completed'`, then `ORDER BY MAX(finished_at) ASC, quality_score ASC`. SQLite treats `NULL` as less than any date value, so companies with no run history always come first.
+
+Each time a run completes, `finished_at` is written to the run table. The next `--limit N` invocation skips past those and picks the next oldest batch. Over time, all companies cycle through.
+
 ### Reliability Improvements
 - **OpenAI retry logic** (`ai_extract.py` — shared via `_call_openai_api`): All OpenAI API calls now retry up to 3 times with exponential backoff on 429/5xx errors. `website_discovery.py` uses the same helper.
 - **Rate limiting** (`website_discovery.py`): 0.5s delay added between `verify_candidate` calls to avoid triggering rate limits on small business sites.

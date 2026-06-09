@@ -154,6 +154,7 @@ function renderProfile(data) {
     fact("Revenue", money(c.annual_revenue), { table: "company", field: "annual_revenue", raw: c.annual_revenue }),
     fact("LinkedIn", c.linkedin_url ? link(c.linkedin_url, "Open") : "Unknown", { table: "company", field: "linkedin_url", raw: c.linkedin_url }),
     fact("NAICS", text(c.primary_naics), { table: "company", field: "primary_naics", raw: c.primary_naics }),
+    fact("Street", text(c.street), { table: "location", field: "street", raw: c.street }),
     fact("City", text(c.city), { table: "location", field: "city", raw: c.city }),
     fact("State", text(c.state), { table: "location", field: "state", raw: c.state }),
     fact("ZIP", text(c.postal_code), { table: "location", field: "postal_code", raw: c.postal_code }),
@@ -520,8 +521,93 @@ function startEdit(el, companyId) {
   });
 }
 
+async function runSpider() {
+  const id = companyIdFromPath();
+  if (!id) return;
+  const btn = $("spiderBtn");
+  const statusEl = $("spiderJobStatus");
+
+  btn.disabled = true;
+  btn.textContent = "Starting…";
+  statusEl.hidden = false;
+  statusEl.className = "import-status";
+  statusEl.textContent = "Starting spider…";
+
+  try {
+    const res = await fetch("/api/spider", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ company_id: id, max_pages: 8 }),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      statusEl.className = "import-status error";
+      statusEl.textContent = data.message || "Failed to start spider.";
+      btn.disabled = false;
+      btn.textContent = "Run Spider";
+      return;
+    }
+    pollSpiderJob(data.job_id);
+  } catch {
+    statusEl.className = "import-status error";
+    statusEl.textContent = "Network error starting spider.";
+    btn.disabled = false;
+    btn.textContent = "Run Spider";
+  }
+}
+
+async function pollSpiderJob(jobId) {
+  const btn = $("spiderBtn");
+  const statusEl = $("spiderJobStatus");
+
+  try {
+    const res = await fetch(`/api/jobs/${jobId}`);
+    const job = await res.json();
+
+    if (job.status === "running") {
+      const count = job.total ? `${job.current} / ${job.total}` : "…";
+      statusEl.textContent = `Running · ${count} · ${job.message || ""}`;
+      window.setTimeout(() => pollSpiderJob(jobId), 1500);
+      return;
+    }
+
+    if (job.status === "completed") {
+      statusEl.className = "import-status success";
+      const r = job.result || {};
+      statusEl.textContent = `Done · ${r.pages_seen ?? 0} pages · ${r.findings_added ?? 0} new findings`;
+      // Refresh the Spider Runs section without a full page reload
+      const id = companyIdFromPath();
+      const profileRes = await fetch(`/api/companies/${id}`);
+      const profileData = await profileRes.json();
+      if (!profileData.error) {
+        $("spiderRuns").innerHTML = profileData.spider_runs.map((run) => `
+          <div class="observation">
+            <strong>${text(run.status)}</strong>
+            <div class="subtle">${text(run.started_at)} · pages ${text(run.pages_seen)} · new findings ${text(run.findings_added)}</div>
+            ${run.message ? `<div>${text(run.message)}</div>` : ""}
+          </div>
+        `).join("") || '<div class="subtle">The spider has not run for this company yet.</div>';
+      }
+    } else {
+      statusEl.className = "import-status error";
+      statusEl.textContent = `Failed · ${job.error || job.message || "unknown error"}`;
+    }
+  } catch {
+    statusEl.className = "import-status error";
+    statusEl.textContent = "Lost connection while polling spider job.";
+  }
+
+  btn.disabled = false;
+  btn.textContent = "Run Spider";
+}
+
 document.addEventListener("click", (e) => {
-  if (e.target.closest("a") || e.target.closest("button") || e.target.closest("input") || e.target.closest("textarea")) return;
+  if (e.target.closest("a") || e.target.closest("input") || e.target.closest("textarea")) return;
+  if (e.target.closest("#spiderBtn")) {
+    runSpider();
+    return;
+  }
+  if (e.target.closest("button")) return;
   const el = e.target.closest(".editable-value, .editable-text");
   if (el && !el.dataset.editing) startEdit(el, companyIdFromPath());
 });

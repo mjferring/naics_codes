@@ -15,6 +15,7 @@ from business_intel.db import (
     rows_to_dicts,
     to_float,
     to_int,
+    upsert_company,
     upsert_executive_person,
 )
 from business_intel.quality import score_company, score_marketing_readiness
@@ -216,6 +217,38 @@ LOCATION_EDITABLE_FIELDS = {"street", "city", "state", "postal_code"}
 EXECUTIVE_EDITABLE_FIELDS = {
     "first_name", "last_name", "title", "email", "direct_phone", "linkedin_url",
 }
+
+
+def create_company(conn: sqlite3.Connection, data: dict) -> dict:
+    name = str(data.get("name") or "").strip()
+    if not name:
+        return {"error": "invalid_value", "message": "Company name is required."}
+    row = {
+        "name": name,
+        "website": data.get("website"),
+        "naics_code": data.get("naics_code"),
+        "naics_title": data.get("naics_title"),
+        "phone": data.get("phone"),
+        "email": data.get("email"),
+        "street": data.get("street"),
+        "city": data.get("city"),
+        "state": data.get("state"),
+        "postal_code": data.get("postal_code"),
+    }
+    company_id = upsert_company(conn, row, "manual_add")
+    q_score, q_grade = score_company(conn, company_id)
+    m_score, m_grade = score_marketing_readiness(conn, company_id)
+    conn.execute(
+        """
+        UPDATE companies
+        SET quality_score = ?, quality_grade = ?, marketing_score = ?, marketing_grade = ?,
+            updated_at = CURRENT_TIMESTAMP
+        WHERE id = ?
+        """,
+        (q_score, q_grade, m_score, m_grade, company_id),
+    )
+    conn.commit()
+    return {"ok": True, "company_id": company_id, "quality_score": q_score, "quality_grade": q_grade}
 
 
 def update_company_field(conn: sqlite3.Connection, company_id: int, table: str, field: str, raw_value) -> dict:

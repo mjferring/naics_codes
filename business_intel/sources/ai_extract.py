@@ -16,8 +16,8 @@ from business_intel.db import BAD_HOST_FRAGMENTS, clean_url, empty_to_none, prom
 from business_intel.quality import score_company, score_marketing_readiness
 from business_intel.sources.spider import fetch_page, normalize_url, should_follow
 
-OPENAI_URL = "https://api.openai.com/v1/responses"
-DEFAULT_MODEL = os.environ.get("BUSINESS_INTEL_AI_MODEL", "gpt-4o-mini")
+OLLAMA_URL = "http://localhost:11434/v1/chat/completions"
+DEFAULT_MODEL = os.environ.get("BUSINESS_INTEL_AI_MODEL", "gemma4:12b")
 MAX_PAGE_CHARS = 6500
 FETCH_ERRORS = (
     urllib.error.URLError,
@@ -38,21 +38,35 @@ def _is_contact_priority(url: str) -> bool:
     return any(term in lowered for term in _CONTACT_PRIORITY_TERMS)
 
 
-def _call_openai_api(payload: dict[str, Any], timeout: int = 90, max_retries: int = 3) -> dict[str, Any]:
-    """POST to the OpenAI responses API with exponential-backoff retry on transient errors."""
-    api_key = os.environ.get("OPENAI_API_KEY")
-    if not api_key:
-        raise RuntimeError("OPENAI_API_KEY is required to run AI extraction")
+def _call_ollama_api(payload: dict[str, Any], timeout: int = 90, max_retries: int = 3) -> dict[str, Any]:
+    """POST to the local Ollama chat completions endpoint with exponential-backoff retry."""
+    messages = []
+    if payload.get("instructions"):
+        messages.append({"role": "system", "content": payload["instructions"]})
+    if payload.get("input"):
+        messages.append({"role": "user", "content": payload["input"]})
+
+    ollama_payload: dict[str, Any] = {
+        "model": payload.get("model", DEFAULT_MODEL),
+        "messages": messages,
+        "stream": False,
+    }
+    fmt = (payload.get("text") or {}).get("format") or {}
+    if fmt.get("type") == "json_schema" and fmt.get("schema"):
+        ollama_payload["format"] = fmt["schema"]
+    if payload.get("max_output_tokens"):
+        ollama_payload["options"] = {"num_predict": payload["max_output_tokens"]}
+
     last_exc: Exception | None = None
     for attempt in range(max_retries):
         request = urllib.request.Request(
-            OPENAI_URL,
-            data=json.dumps(payload).encode("utf-8"),
-            headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
+            OLLAMA_URL,
+            data=json.dumps(ollama_payload).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
             method="POST",
         )
         try:
-            with urllib.request.urlopen(request, timeout=timeout, context=openai_ssl_context()) as response:
+            with urllib.request.urlopen(request, timeout=timeout) as response:
                 return json.loads(response.read().decode("utf-8"))
         except urllib.error.HTTPError as exc:
             if exc.code in (429, 500, 502, 503, 504) and attempt < max_retries - 1:
@@ -60,20 +74,14 @@ def _call_openai_api(payload: dict[str, Any], timeout: int = 90, max_retries: in
                 time.sleep(2 ** attempt)
                 continue
             detail = exc.read().decode("utf-8", errors="replace")
-            raise RuntimeError(f"OpenAI API request failed: {exc.code} {detail[:500]}") from exc
+            raise RuntimeError(f"Ollama API request failed: {exc.code} {detail[:500]}") from exc
         except urllib.error.URLError as exc:
-            if "CERTIFICATE_VERIFY_FAILED" in str(exc):
-                raise RuntimeError(
-                    "OpenAI API TLS verification failed. On macOS Python installs, run "
-                    "'/Applications/Python 3.12/Install Certificates.command' once, then retry. "
-                    "If you installed Python somewhere else, run that version's Install Certificates.command."
-                ) from exc
             if attempt < max_retries - 1:
                 last_exc = exc
                 time.sleep(2 ** attempt)
                 continue
             raise
-    raise RuntimeError(f"OpenAI API failed after {max_retries} attempts: {last_exc}")
+    raise RuntimeError(f"Ollama API failed after {max_retries} attempts: {last_exc}")
 
 
 @dataclass
@@ -228,8 +236,6 @@ def ai_extract_companies(
     allow_insecure_tls: bool = False,
     progress: Callable[[dict[str, Any]], None] | None = None,
 ) -> tuple[int, int, int]:
-    if not os.environ.get("OPENAI_API_KEY"):
-        raise RuntimeError("OPENAI_API_KEY is required to run AI extraction")
     checked = 0
     pages_seen = 0
     candidates_added = 0
@@ -264,7 +270,7 @@ def ai_extract_companies(
                         }
                     )
                 continue
-            extraction, usage = extract_with_openai(company, pages, model)
+            extraction, usage = extract_with_ollama(company, pages, model)
             added = store_candidates(conn, run_id, company_id, extraction)
             candidates_added += added
             promoted = promote_candidates(conn, company_id, extraction) if promote else 0
@@ -429,9 +435,7 @@ def short_error(exc: Exception) -> str:
     return str(exc)[:140]
 
 
-def extract_with_openai(company: sqlite3.Row, pages: list[AiPage], model: str) -> tuple[dict[str, Any], dict[str, int]]:
-    if not os.environ.get("OPENAI_API_KEY"):
-        raise RuntimeError("OPENAI_API_KEY is required to run AI extraction")
+def extract_with_ollama(company: sqlite3.Row, pages: list[AiPage], model: str) -> tuple[dict[str, Any], dict[str, int]]:
     if not pages:
         raise RuntimeError("No website pages were available for AI extraction")
 
@@ -473,18 +477,18 @@ def extract_with_openai(company: sqlite3.Row, pages: list[AiPage], model: str) -
         },
         "max_output_tokens": 4000,
     }
-    raw = _call_openai_api(payload, timeout=90)
+    raw = _call_ollama_api(payload, timeout=90)
     text = response_text(raw)
     if not text:
-        raise RuntimeError("OpenAI response did not include output text")
+        raise RuntimeError("Ollama response did not include output text")
     usage = raw.get("usage") or {}
     return json.loads(text), {
-        "input_tokens": int(usage.get("input_tokens") or 0),
-        "output_tokens": int(usage.get("output_tokens") or 0),
+        "input_tokens": int(usage.get("prompt_tokens") or 0),
+        "output_tokens": int(usage.get("completion_tokens") or 0),
     }
 
 
-def openai_ssl_context() -> ssl.SSLContext | None:
+def make_ssl_context() -> ssl.SSLContext | None:
     try:
         import certifi  # type: ignore
     except ImportError:
@@ -493,12 +497,9 @@ def openai_ssl_context() -> ssl.SSLContext | None:
 
 
 def response_text(raw: dict[str, Any]) -> str | None:
-    if raw.get("output_text"):
-        return raw["output_text"]
-    for item in raw.get("output", []):
-        for content in item.get("content", []):
-            if content.get("type") in ("output_text", "text") and content.get("text"):
-                return content["text"]
+    choices = raw.get("choices") or []
+    if choices:
+        return choices[0].get("message", {}).get("content") or None
     return None
 
 

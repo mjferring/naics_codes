@@ -288,6 +288,44 @@ async function importCsv(event) {
   await reload();
 }
 
+async function addCompany(event) {
+  event.preventDefault();
+  const name = $("addName").value.trim();
+  if (!name) {
+    setAddCompanyStatus("Company name is required.", "error");
+    return;
+  }
+  const payload = {
+    name,
+    website: $("addWebsite").value.trim() || null,
+    phone: $("addPhone").value.trim() || null,
+    email: $("addEmail").value.trim() || null,
+    street: $("addStreet").value.trim() || null,
+    city: $("addCity").value.trim() || null,
+    state: $("addState").value.trim() || null,
+    naics_code: $("addNaics").value.trim() || null,
+  };
+  setAddCompanyStatus("Adding...", "");
+  const res = await fetch("/api/companies", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  const data = await res.json();
+  if (!res.ok) {
+    setAddCompanyStatus(data.message || "Failed to add company.", "error");
+    return;
+  }
+  $("addCompanyForm").reset();
+  setAddCompanyStatus(`Added company (ID ${data.company_id}).`, "success");
+  await reload();
+}
+
+function setAddCompanyStatus(message, tone) {
+  $("addCompanyStatus").textContent = message;
+  $("addCompanyStatus").className = `import-status ${tone || ""}`.trim();
+}
+
 async function runEdgarEnrich(event) {
   event.preventDefault();
   const payload = {
@@ -419,6 +457,7 @@ function exportCsv() {
   window.location.href = `/api/export-csv?${p.toString()}`;
 }
 
+$("addCompanyForm").addEventListener("submit", addCompany);
 $("importForm").addEventListener("submit", importCsv);
 $("edgarForm").addEventListener("submit", runEdgarEnrich);
 $("spiderForm").addEventListener("submit", runSpider);

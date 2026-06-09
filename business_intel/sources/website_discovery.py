@@ -15,11 +15,11 @@ from html import unescape
 from typing import Any, Callable
 
 from business_intel.db import BAD_HOST_FRAGMENTS, clean_url, empty_to_none, promote_company_field
-from business_intel.sources.ai_extract import OPENAI_URL, _call_openai_api, openai_ssl_context
+from business_intel.sources.ai_extract import _call_ollama_api, make_ssl_context
 from business_intel.sources.spider import fetch_page
 
 SEARCH_URL = "https://html.duckduckgo.com/html/"
-DEFAULT_DISCOVERY_MODEL = os.environ.get("BUSINESS_INTEL_DISCOVERY_MODEL", "gpt-4o-mini")
+DEFAULT_DISCOVERY_MODEL = os.environ.get("BUSINESS_INTEL_DISCOVERY_MODEL", "gemma4:12b")
 VERIFY_DELAY = 0.5  # seconds between candidate verification requests to avoid rate-limiting
 FETCH_ERRORS = (
     urllib.error.URLError,
@@ -76,12 +76,9 @@ def discover_websites(
         checked += 1
         run_id = start_run(conn, company_id, model if use_ai else "website-discovery")
         try:
-            if use_ai and search_web and search_first_ai:
-                candidates, usage = search_websites_with_ai(company, model)
-            else:
-                usage = {}
-                candidates = find_candidates(company, search_web, allow_insecure_tls, verbose)
-            if use_ai and candidates and not search_first_ai:
+            usage = {}
+            candidates = find_candidates(company, search_web, allow_insecure_tls, verbose)
+            if use_ai and candidates:
                 candidates = rank_with_ai(company, candidates, model)
             best = candidates[0] if candidates else None
             for candidate in candidates[:5]:
@@ -147,66 +144,6 @@ def discover_websites(
     return checked, stored, promoted
 
 
-def search_websites_with_ai(company: sqlite3.Row, model: str) -> tuple[list[WebsiteCandidate], dict[str, int]]:
-    if not os.environ.get("OPENAI_API_KEY"):
-        raise RuntimeError("OPENAI_API_KEY is required when --use-ai is set")
-    payload = {
-        "model": model,
-        "tools": [{"type": "web_search"}],
-        "tool_choice": "auto",
-        "instructions": (
-            "Use web search to find the official company-owned website for the provided business. "
-            "Search using the company name, city, and state. Prefer the company's own domain over directories, "
-            "social media, distributor listings, maps, review sites, data brokers, or job boards. "
-            "Return JSON only. Do not wrap it in markdown."
-        ),
-        "input": (
-            "Find the most likely official website for this company.\n"
-            f"Company name: {company['name']}\n"
-            f"City: {company['city'] or ''}\n"
-            f"State: {company['state'] or ''}\n"
-            f"Existing website in database: {company['website'] or ''}\n\n"
-            "Return this exact JSON shape:\n"
-            "{\n"
-            '  "candidates": [\n'
-            '    {"url": "https://example.com", "title": "result title", "snippet": "why this appears relevant", '
-            '"confidence": 0.0, "reason": "short evidence-based reason", "is_official": true}\n'
-            "  ],\n"
-            '  "best_url": "https://example.com",\n'
-            '  "replace_existing": true,\n'
-            '  "notes": "short explanation"\n'
-            "}\n"
-            "Confidence should be 0 to 1. Include at most 5 candidates."
-        ),
-        "max_output_tokens": 1800,
-    }
-    raw = _call_openai_api(payload, timeout=90)
-    text = response_text(raw)
-    if not text:
-        return [], token_usage(raw)
-    data = parse_json_text(text)
-    candidates = []
-    best_url = candidate_origin(data.get("best_url"))
-    for item in data.get("candidates", []):
-        url = candidate_origin(item.get("url"))
-        if not url or is_bad_host(urllib.parse.urlparse(url).netloc.lower().removeprefix("www.")):
-            continue
-        confidence = max(0.0, min(float(item.get("confidence") or 0), 1.0))
-        if best_url and url == best_url:
-            confidence = max(confidence, 0.86)
-        candidates.append(
-            WebsiteCandidate(
-                url=url,
-                source="openai_web_search",
-                confidence=round(confidence, 3),
-                evidence=f"{item.get('title', '')} | {item.get('snippet', '')} | AI: {item.get('reason', '')}",
-                title=str(item.get("title") or ""),
-                text_sample=str(item.get("snippet") or ""),
-            )
-        )
-    return sorted(dedupe_candidates(candidates), key=lambda item: item.confidence, reverse=True), token_usage(raw)
-
-
 def parse_json_text(text: str) -> dict[str, Any]:
     stripped = text.strip()
     if stripped.startswith("```"):
@@ -225,8 +162,8 @@ def parse_json_text(text: str) -> dict[str, Any]:
 def token_usage(raw: dict[str, Any]) -> dict[str, int]:
     usage = raw.get("usage") or {}
     return {
-        "input_tokens": int(usage.get("input_tokens") or 0),
-        "output_tokens": int(usage.get("output_tokens") or 0),
+        "input_tokens": int(usage.get("prompt_tokens") or 0),
+        "output_tokens": int(usage.get("completion_tokens") or 0),
     }
 
 
@@ -324,7 +261,7 @@ def fetch_search(query: str, allow_insecure_tls: bool) -> str:
         },
         method="POST",
     )
-    context = ssl._create_unverified_context() if allow_insecure_tls else openai_ssl_context()
+    context = ssl._create_unverified_context() if allow_insecure_tls else make_ssl_context()
     with urllib.request.urlopen(request, timeout=20, context=context) as response:
         return response.read(1_000_000).decode("utf-8", errors="replace")
 
@@ -369,8 +306,6 @@ def score_page(company: sqlite3.Row, url: str, title: str, text: str) -> float:
 
 
 def rank_with_ai(company: sqlite3.Row, candidates: list[WebsiteCandidate], model: str) -> list[WebsiteCandidate]:
-    if not os.environ.get("OPENAI_API_KEY"):
-        raise RuntimeError("OPENAI_API_KEY is required when --use-ai is set")
     payload = {
         "model": model,
         "instructions": (
@@ -426,7 +361,7 @@ def rank_with_ai(company: sqlite3.Row, candidates: list[WebsiteCandidate], model
         },
         "max_output_tokens": 1200,
     }
-    raw = _call_openai_api(payload, timeout=60)
+    raw = _call_ollama_api(payload, timeout=60)
     text = response_text(raw)
     if not text:
         return candidates
@@ -443,12 +378,9 @@ def rank_with_ai(company: sqlite3.Row, candidates: list[WebsiteCandidate], model
 
 
 def response_text(raw: dict[str, Any]) -> str | None:
-    if raw.get("output_text"):
-        return raw["output_text"]
-    for item in raw.get("output", []):
-        for content in item.get("content", []):
-            if content.get("type") in ("output_text", "text") and content.get("text"):
-                return content["text"]
+    choices = raw.get("choices") or []
+    if choices:
+        return choices[0].get("message", {}).get("content") or None
     return None
 
 

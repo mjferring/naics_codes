@@ -34,6 +34,44 @@
             <div class="import-status" id="importStatus">Supports company, location, NAICS/SIC, profile, expense, executive contact, and source fields.</div>
           </form>
 
+          <form class="import-panel" id="addCompanyForm">
+            <strong>Add Company</strong>
+            <label>
+              Name <span style="color:var(--accent)">*</span>
+              <input id="addName" placeholder="Acme Corp" required>
+            </label>
+            <label>
+              Website
+              <input id="addWebsite" type="url" placeholder="https://example.com">
+            </label>
+            <label>
+              Phone
+              <input id="addPhone" placeholder="555-555-5555">
+            </label>
+            <label>
+              Email
+              <input id="addEmail" type="email" placeholder="info@example.com">
+            </label>
+            <label>
+              Street
+              <input id="addStreet" placeholder="123 Main St">
+            </label>
+            <label>
+              City
+              <input id="addCity" placeholder="Austin">
+            </label>
+            <label>
+              State
+              <input id="addState" maxlength="2" placeholder="TX">
+            </label>
+            <label>
+              NAICS code
+              <input id="addNaics" inputmode="numeric" placeholder="541511">
+            </label>
+            <button type="submit">Add Company</button>
+            <div class="import-status" id="addCompanyStatus"></div>
+          </form>
+
           <form class="spider-panel" id="edgarForm">
             <strong>SEC EDGAR Filings</strong>
             <label>

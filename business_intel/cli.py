@@ -36,6 +36,7 @@ def main() -> None:
     spider_parser.add_argument("--state")
     spider_parser.add_argument("--limit", type=int, default=25)
     spider_parser.add_argument("--max-pages", type=int, default=8)
+    spider_parser.add_argument("--verbose", action="store_true", help="Print per-company and per-page progress.")
 
     edgar_parser = sub.add_parser("enrich-edgar")
     edgar_parser.add_argument("--naics")
@@ -127,8 +128,8 @@ def main() -> None:
             conn.commit()
             print(f"Enrichment completed: saw {seen}, changed {changed}, rescored {rescored}")
         elif args.command == "spider":
-            company_ids = select_company_ids(conn, args.naics, args.state, args.limit)
-            pages_seen, findings_added = spider_companies(conn, company_ids, args.max_pages)
+            company_ids = select_company_ids(conn, args.naics, args.state, args.limit, run_table="spider_runs")
+            pages_seen, findings_added = spider_companies(conn, company_ids, args.max_pages, verbose=args.verbose)
             conn.execute(
                 """
                 INSERT INTO enrichment_jobs (
@@ -165,7 +166,7 @@ def main() -> None:
             seen, added = enrich_from_edgar(conn, company_ids, tickers)
             print(f"EDGAR enrichment completed: checked {seen} companies, added {added} intel items")
         elif args.command == "ai-extract":
-            company_ids = select_company_ids(conn, args.naics, args.state, args.limit)
+            company_ids = select_company_ids(conn, args.naics, args.state, args.limit, run_table="ai_extraction_runs")
             try:
                 checked, pages_seen, candidates_added = ai_extract_companies(
                     conn,
@@ -294,19 +295,50 @@ def select_company_ids_any(conn, naics: str | None, state: str | None, limit: in
     return [int(row["id"]) for row in rows]
 
 
-def select_company_ids(conn, naics: str | None, state: str | None, limit: int) -> list[int]:
-    where = ["website IS NOT NULL"]
-    params: list[str] = []
+def select_company_ids(
+    conn,
+    naics: str | None,
+    state: str | None,
+    limit: int,
+    run_table: str | None = None,
+) -> list[int]:
+    """Select company IDs with a website.
+
+    When *run_table* is given (e.g. ``'spider_runs'`` or ``'ai_extraction_runs'``),
+    companies are ordered by their most recent completed run — oldest (or never-run)
+    first — so each successive invocation advances to a fresh batch.
+    """
+    where = ["cs.website IS NOT NULL"]
+    params: list = []
     if naics:
-        where.append("primary_naics LIKE ?")
+        where.append("cs.primary_naics LIKE ?")
         params.append(f"{naics}%")
     if state:
-        where.append("state = ?")
+        where.append("cs.state = ?")
         params.append(state.upper())
-    rows = conn.execute(
-        f"SELECT id FROM company_search WHERE {' AND '.join(where)} ORDER BY quality_score ASC LIMIT ?",
-        (*params, limit),
-    ).fetchall()
+
+    where_sql = "WHERE " + " AND ".join(where)
+
+    if run_table:
+        sql = (
+            f"SELECT cs.id, MAX(r.finished_at) AS last_run"
+            f" FROM company_search cs"
+            f" LEFT JOIN {run_table} r ON r.company_id = cs.id AND r.status = 'completed'"
+            f" {where_sql}"
+            f" GROUP BY cs.id"
+            f" ORDER BY last_run ASC, cs.quality_score ASC"
+            f" LIMIT ?"
+        )
+    else:
+        sql = (
+            f"SELECT cs.id"
+            f" FROM company_search cs"
+            f" {where_sql}"
+            f" ORDER BY cs.quality_score ASC"
+            f" LIMIT ?"
+        )
+
+    rows = conn.execute(sql, (*params, limit)).fetchall()
     return [int(row["id"]) for row in rows]
 
 
