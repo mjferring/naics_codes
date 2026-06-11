@@ -75,26 +75,36 @@ def discover_websites(
             continue
         checked += 1
         run_id = start_run(conn, company_id, model if use_ai else "website-discovery")
+        if verbose:
+            location = ", ".join(filter(None, [company["city"], company["state"]]))
+            existing = company["website"] or "none"
+            print(f"\n[{index}/{total}] {company['name']}" + (f" ({location})" if location else ""))
+            print(f"  existing: {existing}")
         try:
             usage = {}
             candidates = find_candidates(company, search_web, allow_insecure_tls, verbose)
             if use_ai and candidates:
-                candidates = rank_with_ai(company, candidates, model)
+                if verbose:
+                    print(f"  ai input: sending {len(candidates)} candidate(s) to {model}")
+                    for i, c in enumerate(candidates[:8]):
+                        print(f"            [{i}] {c.url} (heuristic {c.confidence:.2f}) — {c.title[:60]}")
+                candidates = rank_with_ai(company, candidates, model, verbose=verbose)
             best = candidates[0] if candidates else None
             for candidate in candidates[:5]:
                 stored += store_candidate(conn, run_id, company_id, candidate)
+            was_promoted = False
             if promote and best and best.confidence >= 0.82:
-                promoted += int(
-                    promote_company_field(
-                        conn,
-                        company_id,
-                        "website",
-                        best.url,
-                        min(best.confidence, 0.95),
-                        "website_discovery",
-                        best.url,
-                    )
-                )
+                was_promoted = bool(promote_company_field(
+                    conn,
+                    company_id,
+                    "website",
+                    best.url,
+                    min(best.confidence, 0.95),
+                    "website_discovery",
+                    best.url,
+                ))
+                if was_promoted:
+                    promoted += 1
             finish_run(
                 conn,
                 run_id,
@@ -107,9 +117,10 @@ def discover_websites(
             )
             if verbose:
                 if best:
-                    print(f"{company_id} {company['name']}: {best.url} confidence {best.confidence:.2f}")
+                    promoted_tag = " → PROMOTED" if was_promoted else (" (below 0.82 threshold, not promoted)" if promote else "")
+                    print(f"  result  : {best.url} (confidence {best.confidence:.2f}){promoted_tag}")
                 else:
-                    print(f"{company_id} {company['name']}: no website candidate found")
+                    print(f"  result  : no website candidate found")
             if progress:
                 progress(
                     {
@@ -126,7 +137,7 @@ def discover_websites(
         except Exception as exc:
             finish_run(conn, run_id, "failed", 0, 0, None, None, str(exc)[:500])
             if verbose:
-                print(f"{company_id} {company['name']}: discovery failed: {exc}")
+                print(f"  ERROR   : {exc}")
             if progress:
                 progress(
                     {
@@ -140,6 +151,8 @@ def discover_websites(
                         "message": str(exc)[:200],
                     }
                 )
+    if verbose:
+        print(f"\nDone. Checked {checked} companies, stored {stored} candidates, promoted {promoted}.")
     conn.commit()
     return checked, stored, promoted
 
@@ -181,9 +194,19 @@ def find_candidates(company: sqlite3.Row, search_web: bool, allow_insecure_tls: 
     raw_urls = []
     if company["website"]:
         raw_urls.append(str(company["website"]))
-    raw_urls.extend(heuristic_domains(company["name"]))
+    heuristic = heuristic_domains(company["name"])
+    raw_urls.extend(heuristic)
+
     if search_web:
-        raw_urls.extend(search_result_urls(search_query(company), allow_insecure_tls))
+        query = search_query(company)
+        if verbose:
+            print(f"  search  : {query}")
+        search_urls = search_result_urls(query, allow_insecure_tls)
+        if verbose:
+            print(f"  results : {len(search_urls)} URL(s) from DuckDuckGo" + (f", {len(heuristic)} heuristic domain(s)" if heuristic else ""))
+        raw_urls.extend(search_urls)
+    elif verbose and heuristic:
+        print(f"  heuristic: {len(heuristic)} domain guess(es) — {', '.join(heuristic[:3])}")
 
     seen_hosts: set[str] = set()
     candidates: list[WebsiteCandidate] = []
@@ -195,11 +218,16 @@ def find_candidates(company: sqlite3.Row, search_web: bool, allow_insecure_tls: 
         if host in seen_hosts or is_bad_host(host):
             continue
         seen_hosts.add(host)
+        if verbose:
+            print(f"  trying  : {url}", end="", flush=True)
         candidate = verify_candidate(company, url, allow_insecure_tls)
         if candidate:
             candidates.append(candidate)
-        elif verbose:
-            print(f"{company['id']} {company['name']}: rejected {url}")
+            if verbose:
+                print(f" ✓ score {candidate.confidence:.2f} — {candidate.title[:55]}")
+        else:
+            if verbose:
+                print(f" ✗ rejected")
         time.sleep(VERIFY_DELAY)
     return sorted(candidates, key=lambda item: item.confidence, reverse=True)
 
@@ -305,7 +333,7 @@ def score_page(company: sqlite3.Row, url: str, title: str, text: str) -> float:
     return round(min(score, 0.95), 3)
 
 
-def rank_with_ai(company: sqlite3.Row, candidates: list[WebsiteCandidate], model: str) -> list[WebsiteCandidate]:
+def rank_with_ai(company: sqlite3.Row, candidates: list[WebsiteCandidate], model: str, verbose: bool = False) -> list[WebsiteCandidate]:
     payload = {
         "model": model,
         "instructions": (
@@ -364,9 +392,20 @@ def rank_with_ai(company: sqlite3.Row, candidates: list[WebsiteCandidate], model
     raw = _call_ollama_api(payload, timeout=60)
     text = response_text(raw)
     if not text:
+        if verbose:
+            print(f"  ai reply: (empty — using heuristic ranking)")
         return candidates
     ranking = json.loads(text)
-    by_index = {item["index"]: item for item in ranking.get("rankings", [])}
+    rankings = ranking.get("rankings", [])
+    if verbose:
+        print(f"  ai reply: {len(rankings)} ranking(s) from {model}")
+        for item in rankings[:8]:
+            idx = item.get("index", "?")
+            conf = item.get("confidence", 0)
+            reason = item.get("reason", "")[:70]
+            url = candidates[idx].url if isinstance(idx, int) and idx < len(candidates) else "?"
+            print(f"            [{idx}] {url} → {conf:.2f} — {reason}")
+    by_index = {item["index"]: item for item in rankings}
     adjusted = []
     for index, candidate in enumerate(candidates):
         ai = by_index.get(index)

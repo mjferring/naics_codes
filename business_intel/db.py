@@ -19,10 +19,11 @@ BAD_HOST_FRAGMENTS: frozenset[str] = frozenset({
 def connect(db_path: Path | str = DB_PATH) -> sqlite3.Connection:
     path = Path(db_path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(path)
+    conn = sqlite3.connect(path, timeout=30)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
     conn.execute("PRAGMA journal_mode = WAL")
+    conn.execute("PRAGMA busy_timeout = 30000")  # wait up to 30s for locks
     return conn
 
 
@@ -255,6 +256,7 @@ def init_db(conn: sqlite3.Connection) -> None:
         {
             "marketing_score": "REAL NOT NULL DEFAULT 0",
             "marketing_grade": "TEXT NOT NULL DEFAULT 'Unscored'",
+            "paint_unlikely": "INTEGER NOT NULL DEFAULT 0",
         },
     )
     ensure_columns(
@@ -297,6 +299,7 @@ def init_db(conn: sqlite3.Connection) -> None:
             c.quality_grade,
             c.marketing_score,
             c.marketing_grade,
+            c.paint_unlikely,
             c.updated_at,
             l.street,
             l.city,
@@ -465,6 +468,7 @@ COMPANY_OFFICIAL_FIELDS = {
     "employee_count",
     "annual_revenue",
     "linkedin_url",
+    "paint_unlikely",
 }
 
 

@@ -49,6 +49,7 @@ function fact(label, value, edit = null) {
 }
 
 function formatFieldValue(field, value) {
+  if (field === "paint_unlikely") return value ? "Unlikely" : "No";
   if (value === null || value === undefined || value === "") return "Unknown";
   if (field === "annual_revenue") return money(value);
   if (field === "employee_count") return number(value);
@@ -130,6 +131,8 @@ function renderProfile(data) {
   $("profileName").textContent = c.name;
   $("profileSubtitle").textContent = `${text(c.primary_naics, "No NAICS")} · ${[c.city, c.state].filter(Boolean).join(", ") || "Unknown location"}`;
 
+  const paintLabel = c.paint_unlikely ? "Marked Unlikely" : "Paint Unlikely";
+  const paintCls = c.paint_unlikely ? "profile-button paint-unlikely-active" : "profile-button paint-unlikely-btn";
   $("profileHero").innerHTML = `
     <div>
       <span class="eyebrow">Dedicated company profile</span>
@@ -141,8 +144,41 @@ function renderProfile(data) {
       <span class="badge ${qualityClass(c.marketing_score)}">Marketing ${c.marketing_grade} ${c.marketing_score}</span>
       ${c.website ? `<a class="profile-button" href="${urlAttr(c.website)}" target="_blank" rel="noreferrer">Website</a>` : ""}
       ${c.linkedin_url ? `<a class="profile-button" href="${urlAttr(c.linkedin_url)}" target="_blank" rel="noreferrer">LinkedIn</a>` : ""}
+      <button class="${paintCls}" id="paintUnlikelyBtn" data-id="${c.id}" data-val="${c.paint_unlikely ? 1 : 0}">${paintLabel}</button>
     </div>
   `;
+
+  document.getElementById("paintUnlikelyBtn").addEventListener("click", async function () {
+    const btn = this;
+    const id = btn.dataset.id;
+    const current = btn.dataset.val === "1";
+    const newVal = current ? "0" : "1";
+    btn.disabled = true;
+    btn.textContent = "Saving…";
+    await fetch(`/api/companies/${id}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ table: "company", field: "paint_unlikely", value: newVal }),
+    });
+    if (newVal === "1") {
+      btn.textContent = "Finding next…";
+      const res = await fetch(`/api/companies/${id}/next`);
+      const data = await res.json();
+      if (data.id) {
+        window.location.href = `/company/${data.id}`;
+      } else {
+        btn.textContent = "Marked Unlikely";
+        btn.className = "profile-button paint-unlikely-active";
+        btn.dataset.val = "1";
+        btn.disabled = false;
+      }
+    } else {
+      btn.textContent = "Paint Unlikely";
+      btn.className = "profile-button paint-unlikely-btn";
+      btn.dataset.val = "0";
+      btn.disabled = false;
+    }
+  });
 
   $("snapshot").innerHTML = [
     fact("Name", text(c.name), { table: "company", field: "name", raw: c.name }),
@@ -153,6 +189,7 @@ function renderProfile(data) {
     fact("Employees", number(c.employee_count), { table: "company", field: "employee_count", raw: c.employee_count }),
     fact("Revenue", money(c.annual_revenue), { table: "company", field: "annual_revenue", raw: c.annual_revenue }),
     fact("LinkedIn", c.linkedin_url ? link(c.linkedin_url, "Open") : "Unknown", { table: "company", field: "linkedin_url", raw: c.linkedin_url }),
+    fact("Paint Unlikely", c.paint_unlikely ? "Unlikely" : "No", { table: "company", field: "paint_unlikely", raw: c.paint_unlikely ? "1" : "0" }),
     fact("NAICS", text(c.primary_naics), { table: "company", field: "primary_naics", raw: c.primary_naics }),
     fact("Street", text(c.street), { table: "location", field: "street", raw: c.street }),
     fact("City", text(c.city), { table: "location", field: "city", raw: c.city }),
@@ -436,14 +473,23 @@ function startEdit(el, companyId) {
   const execId = el.dataset.execId;
   const isMultiline = el.classList.contains("editable-text");
 
-  const input = isMultiline ? document.createElement("textarea") : document.createElement("input");
+  const isBool = field === "paint_unlikely";
+  const input = isBool
+    ? document.createElement("select")
+    : isMultiline
+    ? document.createElement("textarea")
+    : document.createElement("input");
   input.className = isMultiline ? "edit-input edit-textarea" : "edit-input";
-  if (!isMultiline) {
+  if (isBool) {
+    input.innerHTML = `<option value="0">No</option><option value="1">Unlikely</option>`;
+    input.value = raw === "1" ? "1" : "0";
+  } else if (!isMultiline) {
     input.type = ["employee_count", "annual_revenue", "year_established"].includes(field) ? "number" : "text";
+    input.value = raw;
   } else {
     input.rows = 6;
+    input.value = raw;
   }
-  input.value = raw;
 
   const actions = document.createElement("div");
   actions.className = "edit-actions";
@@ -466,10 +512,10 @@ function startEdit(el, companyId) {
   el.appendChild(input);
   el.appendChild(actions);
   input.focus();
-  if (!isMultiline) input.select();
+  if (!isMultiline && !isBool) input.select();
 
   async function doSave() {
-    const value = input.value.trim() || null;
+    const value = isBool ? input.value : (input.value.trim() || null);
     save.disabled = true;
     save.textContent = "Saving…";
 

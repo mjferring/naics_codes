@@ -1,5 +1,4 @@
 const state = {
-  selectedId: null,
   offset: 0,
   total: 0,
   loaded: 0,
@@ -86,9 +85,8 @@ async function loadStats() {
 }
 
 function renderRow(company) {
-  const selected = company.id === state.selectedId ? "selected" : "";
   return `
-    <tr class="${selected}" data-id="${company.id}">
+    <tr data-id="${company.id}">
       <td>
         <a class="company-name company-link" href="/company/${company.id}">${text(company.name)}</a>
         <div class="subtle">${company.website ? `<a href="${urlAttr(company.website)}" target="_blank" rel="noreferrer">${text(company.website)}</a>` : "No website"}</div>
@@ -111,6 +109,7 @@ function renderRow(company) {
       </td>
       <td><span class="badge ${qualityClass(company.quality_score)}">${company.quality_grade} ${company.quality_score}</span></td>
       <td><span class="badge ${qualityClass(company.marketing_score)}">${company.marketing_grade} ${company.marketing_score}</span></td>
+      <td><button class="paint-toggle" data-id="${company.id}" data-val="${company.paint_unlikely ? 1 : 0}" title="Mark as paint unlikely">${company.paint_unlikely ? "Unlikely" : "+"}</button></td>
     </tr>
   `;
 }
@@ -121,7 +120,7 @@ async function loadCompanies(append = false) {
   const filterParams = params();
   const filterStr = filterParams.toString();
   const p = new URLSearchParams(filterStr);
-  p.set("limit", "100");
+  p.set("limit", "200");
   p.set("offset", String(state.offset));
 
   const res = await fetch(`/api/companies?${p}`);
@@ -141,10 +140,6 @@ async function loadCompanies(append = false) {
   }
 
   updateLoadMore();
-
-  if (!append && !state.selectedId && data.companies[0]) {
-    selectCompany(data.companies[0].id);
-  }
 }
 
 function updateLoadMore() {
@@ -152,106 +147,11 @@ function updateLoadMore() {
   if (!btn) return;
   const remaining = state.total - state.loaded;
   if (remaining > 0) {
-    btn.textContent = `Load ${Math.min(100, remaining).toLocaleString()} more (${number(remaining)} remaining)`;
+    btn.textContent = `Load ${Math.min(200, remaining).toLocaleString()} more (${number(remaining)} remaining)`;
     btn.style.display = "";
   } else {
     btn.style.display = "none";
   }
-}
-
-async function selectCompany(id) {
-  state.selectedId = id;
-  document.querySelectorAll("tbody tr").forEach((row) => {
-    row.classList.toggle("selected", Number(row.dataset.id) === id);
-  });
-  const res = await fetch(`/api/companies/${id}`);
-  const data = await res.json();
-  renderDetail(data);
-}
-
-function renderDetail(data) {
-  if (data.error) {
-    $("detail").innerHTML = '<div class="empty">Company not found.</div>';
-    return;
-  }
-  const c = data.company;
-  $("detail").innerHTML = `
-    <div class="detail-header">
-      <h2>${text(c.name)}</h2>
-      <div class="subtle">${text(c.website, "No website")} · ${text(c.primary_naics, "No NAICS")}</div>
-      <a class="profile-button" href="/company/${c.id}">Open Full Profile</a>
-    </div>
-    <div class="detail-section">
-      <h3>Sales Intelligence</h3>
-      <div class="observations">
-        ${(data.intelligence || []).slice(0, 5).map((item) => {
-          const meta = INTEL_TYPE_META[item.intel_type] || { label: item.intel_type.replaceAll("_", " "), cls: "type-page" };
-          const summary = item.summary ? item.summary.slice(0, 120) + (item.summary.length > 120 ? "..." : "") : "";
-          return `
-          <div class="intel-mini">
-            <div class="intel-mini-header">
-              <span class="intel-type-badge ${meta.cls}">${text(meta.label)}</span>
-              <span class="subtle">${text(item.relevance_score)}</span>
-            </div>
-            <div class="intel-mini-title">${text(item.title)}</div>
-            ${summary ? `<div class="intel-mini-summary">${text(summary)}</div>` : ""}
-          </div>`;
-        }).join("") || '<div class="subtle">No spider intelligence yet. Run the spider command to collect recent context.</div>'}
-      </div>
-    </div>
-    <div class="detail-section">
-      <h3>Quality</h3>
-      <div class="facts">
-        <div class="fact"><span>Score</span><strong>${c.quality_score}</strong></div>
-        <div class="fact"><span>Grade</span><strong>${c.quality_grade}</strong></div>
-        <div class="fact"><span>Marketing</span><strong>${c.marketing_grade} ${c.marketing_score}</strong></div>
-        <div class="fact"><span>Updated</span><strong>${text(c.updated_at)}</strong></div>
-      </div>
-    </div>
-    <div class="detail-section">
-      <h3>Sales Fields</h3>
-      <div class="facts">
-        <div class="fact"><span>Phone</span><strong>${text(c.phone)}</strong></div>
-        <div class="fact"><span>Email</span><strong>${text(c.email)}</strong></div>
-        <div class="fact"><span>LinkedIn</span><strong>${c.linkedin_url ? `<a href="${urlAttr(c.linkedin_url)}" target="_blank" rel="noreferrer">Open</a>` : "Unknown"}</strong></div>
-        <div class="fact"><span>Employees</span><strong>${number(c.employee_count)}</strong></div>
-        <div class="fact"><span>Revenue</span><strong>${money(c.annual_revenue)}</strong></div>
-      </div>
-    </div>
-    <div class="detail-section">
-      <h3>Locations</h3>
-      <div class="observations">
-        ${data.locations.map((loc) => `
-          <div class="observation">
-            <strong>${[loc.street, loc.city, loc.state, loc.postal_code].filter(Boolean).join(", ") || "Unknown"}</strong>
-            <div class="subtle">${text(loc.source)} · confidence ${text(loc.confidence)}</div>
-          </div>
-        `).join("") || '<div class="subtle">No location records.</div>'}
-      </div>
-    </div>
-    <div class="detail-section">
-      <h3>NAICS Evidence</h3>
-      <div class="observations">
-        ${data.naics.map((n) => `
-          <div class="observation">
-            <strong>${n.naics_code}</strong> ${text(n.title, "")}
-            <div class="subtle">${text(n.source)} · confidence ${text(n.confidence)}</div>
-          </div>
-        `).join("") || '<div class="subtle">No NAICS evidence.</div>'}
-      </div>
-    </div>
-    <div class="detail-section">
-      <h3>Recent Observations</h3>
-      <div class="observations">
-        ${data.observations.slice(0, 25).map((o) => `
-          <div class="observation">
-            <strong>${o.field_name}</strong>: ${text(o.field_value)}
-            <div class="subtle">${text(o.source)} · confidence ${text(o.confidence)} · ${text(o.observed_at)}</div>
-          </div>
-        `).join("") || '<div class="subtle">No observations yet.</div>'}
-      </div>
-    </div>
-  `;
 }
 
 async function reload() {
@@ -474,14 +374,35 @@ $("exportCsv").addEventListener("click", exportCsv);
 $("sort").addEventListener("change", reload);
 $("dir").addEventListener("change", reload);
 
-$("companies").addEventListener("click", (event) => {
-  if (event.target.closest("a")) return;
-  const row = event.target.closest("tr[data-id]");
-  if (row) selectCompany(Number(row.dataset.id));
+$("companies").addEventListener("click", async (event) => {
+  const btn = event.target.closest(".paint-toggle");
+  if (btn) {
+    event.stopPropagation();
+    const id = btn.dataset.id;
+    const newVal = btn.dataset.val === "1" ? "0" : "1";
+    btn.disabled = true;
+    await fetch(`/api/companies/${id}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ table: "company", field: "paint_unlikely", value: newVal }),
+    });
+    // Remove the row from main view when marked unlikely
+    if (newVal === "1") {
+      btn.closest("tr").remove();
+      state.total = Math.max(0, (state.total || 0) - 1);
+      $("total").textContent = `${number(state.total)} companies`;
+    } else {
+      btn.dataset.val = newVal;
+      btn.textContent = "+";
+      btn.disabled = false;
+    }
+    return;
+  }
+  // Click on company name link is handled natively — no detail panel needed
 });
 
 $("loadMore").addEventListener("click", async () => {
-  state.offset += 100;
+  state.offset += 200;
   await loadCompanies(true);
 });
 

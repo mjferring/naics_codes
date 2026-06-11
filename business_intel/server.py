@@ -11,6 +11,8 @@ from pathlib import Path
 from urllib.parse import urlparse
 
 from business_intel import api
+from business_intel import dedup as dedup_module
+from business_intel.pdf_export import generate_pdf_html
 from business_intel.db import connect, init_db
 from business_intel.sources.ai_extract import DEFAULT_MODEL as DEFAULT_AI_MODEL
 from business_intel.sources.ai_extract import ai_extract_companies
@@ -37,6 +39,38 @@ class Handler(BaseHTTPRequestHandler):
             except ValueError as exc:
                 self.json({"error": "invalid_query", "message": str(exc)}, 400)
             return
+        if parsed.path.startswith("/api/companies/") and parsed.path.endswith("/next"):
+            try:
+                company_id = int(parsed.path.rstrip("/next").rsplit("/", 1)[-1])
+            except ValueError:
+                self.json({"error": "invalid_company_id"}, 400)
+                return
+            with connect(self.db_path) as conn:
+                current = conn.execute(
+                    "SELECT marketing_score, quality_score FROM companies WHERE id = ?", (company_id,)
+                ).fetchone()
+                if not current:
+                    self.json({"error": "not_found"}, 404)
+                    return
+                ms, qs = current["marketing_score"], current["quality_score"]
+                nxt = conn.execute(
+                    """
+                    SELECT id FROM company_search
+                    WHERE paint_unlikely = 0 AND id != ?
+                      AND (marketing_score < ? OR (marketing_score = ? AND quality_score <= ?))
+                    ORDER BY marketing_score DESC, quality_score DESC
+                    LIMIT 1
+                    """,
+                    (company_id, ms, ms, qs),
+                ).fetchone()
+                if not nxt:
+                    # wrap around to top of list
+                    nxt = conn.execute(
+                        "SELECT id FROM company_search WHERE paint_unlikely = 0 AND id != ? ORDER BY marketing_score DESC, quality_score DESC LIMIT 1",
+                        (company_id,),
+                    ).fetchone()
+                self.json({"id": nxt["id"]} if nxt else {"error": "no_next"})
+            return
         if parsed.path.startswith("/api/companies/"):
             try:
                 company_id = int(parsed.path.rsplit("/", 1)[-1])
@@ -50,6 +84,16 @@ class Handler(BaseHTTPRequestHandler):
         if parsed.path == "/api/stats":
             with connect(self.db_path) as conn:
                 self.json(api.stats(conn))
+            return
+        if parsed.path == "/api/export-pdf":
+            with connect(self.db_path) as conn:
+                init_db(conn)
+                html_bytes = generate_pdf_html(conn).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(html_bytes)))
+            self.end_headers()
+            self.wfile.write(html_bytes)
             return
         if parsed.path == "/api/export-csv":
             try:
@@ -79,6 +123,18 @@ class Handler(BaseHTTPRequestHandler):
         if parsed.path.startswith("/company/"):
             self.static("/company.html")
             return
+        if parsed.path in ("/unlikely", "/unlikely.html"):
+            self.static("/unlikely.html")
+            return
+        if parsed.path in ("/dedup", "/dedup.html"):
+            self.static("/dedup.html")
+            return
+        if parsed.path == "/api/dedup":
+            with connect(self.db_path) as conn:
+                exact = dedup_module.find_exact_duplicates(conn)
+                likely = dedup_module.find_likely_duplicates(conn)
+            self.json({"exact": exact, "likely": likely})
+            return
         self.static(parsed.path)
 
     def do_POST(self) -> None:
@@ -100,6 +156,9 @@ class Handler(BaseHTTPRequestHandler):
             return
         if parsed.path == "/api/ai-extract":
             self.start_ai_extract()
+            return
+        if parsed.path == "/api/dedup/merge":
+            self.dedup_merge()
             return
         self.send_error(404)
 
@@ -128,6 +187,20 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_error(400)
                 return
             self.update_candidate(candidate_id)
+            return
+        self.send_error(404)
+
+    def do_DELETE(self) -> None:
+        parsed = urlparse(self.path)
+        if parsed.path.startswith("/api/companies/"):
+            try:
+                company_id = int(parsed.path.rsplit("/", 1)[-1])
+            except ValueError:
+                self.send_error(400)
+                return
+            with connect(self.db_path) as conn:
+                result = dedup_module.delete_company(conn, company_id)
+            self.json(result, 404 if "error" in result else 200)
             return
         self.send_error(404)
 
@@ -269,7 +342,7 @@ class Handler(BaseHTTPRequestHandler):
             naics = clean_filter(payload.get("naics"))
             state = clean_filter(payload.get("state"))
             limit = positive_int_or_none(payload.get("limit"))
-            max_pages = max(int(payload.get("max_pages") or 5), 1)
+            max_pages = max(int(payload.get("max_pages") or 3), 1)
             promote = bool(payload.get("promote", True))
             allow_insecure_tls = bool(payload.get("allow_insecure_tls", True))
             model = clean_filter(payload.get("model")) or DEFAULT_AI_MODEL
@@ -297,6 +370,21 @@ class Handler(BaseHTTPRequestHandler):
         )
         thread.start()
         self.json({"job_id": job_id, "status": "running"}, 202)
+
+    def dedup_merge(self) -> None:
+        try:
+            payload = self.read_json_payload()
+            keep_id = int(payload.get("keep_id", 0))
+            delete_ids = [int(x) for x in payload.get("delete_ids", [])]
+            if not keep_id or not delete_ids:
+                self.json({"error": "keep_id and delete_ids required"}, 400)
+                return
+            with connect(self.db_path) as conn:
+                result = dedup_module.merge_companies(conn, keep_id, delete_ids)
+        except (json.JSONDecodeError, ValueError) as exc:
+            self.json({"error": "invalid_request", "message": str(exc)}, 400)
+            return
+        self.json(result, 400 if "error" in result else 200)
 
     def update_field(self, company_id: int) -> None:
         length = int(self.headers.get("Content-Length", "0"))

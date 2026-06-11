@@ -1,0 +1,14 @@
+Options -Indexes
+RewriteEngine On
+
+# Route /api/* through the PHP API
+RewriteRule ^api/(.*)$ api.php [L,QSA]
+
+# Route /company/* to company.html (SPA routing)
+RewriteRule ^company/[0-9]+/?$ company.html [L]
+
+# Route /unlikely to unlikely.html
+RewriteRule ^unlikely/?$ unlikely.html [L]
+
+# Route /dedup to dedup.html
+RewriteRule ^dedup/?$ dedup.html [L]

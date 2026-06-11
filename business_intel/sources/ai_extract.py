@@ -18,7 +18,7 @@ from business_intel.sources.spider import fetch_page, normalize_url, should_foll
 
 OLLAMA_URL = "http://localhost:11434/v1/chat/completions"
 DEFAULT_MODEL = os.environ.get("BUSINESS_INTEL_AI_MODEL", "gemma4:12b")
-MAX_PAGE_CHARS = 6500
+MAX_PAGE_CHARS = 4000
 FETCH_ERRORS = (
     urllib.error.URLError,
     TimeoutError,
@@ -240,21 +240,32 @@ def ai_extract_companies(
     pages_seen = 0
     candidates_added = 0
     total = len(company_ids)
+    if verbose:
+        print(f"AI Extract: {total} companies selected (oldest-run first)")
     for index, company_id in enumerate(company_ids, start=1):
         pages: list[AiPage] = []
         company = conn.execute("SELECT * FROM companies WHERE id = ?", (company_id,)).fetchone()
         if not company or not company["website"]:
+            if verbose:
+                name = company["name"] if company else f"id={company_id}"
+                print(f"\n[{index}/{total}] {name} — SKIP (no website)")
             if progress:
                 progress({"current": index, "total": total, "company_id": company_id, "status": "skipped"})
             continue
         checked += 1
         run_id = start_run(conn, company_id, model)
+        if verbose:
+            print(f"\n[{index}/{total}] {company['name']}")
+            print(f"  website : {company['website']}")
         try:
-            pages, crawl_errors = collect_pages(company["website"], max_pages, allow_insecure_tls)
+            pages, crawl_errors = collect_pages(company["website"], max_pages, allow_insecure_tls, verbose=verbose)
             pages_seen += len(pages)
             if verbose and crawl_errors:
-                print(f"{company['id']} {company['name']}: " + "; ".join(crawl_errors[:3]))
+                for err in crawl_errors[:3]:
+                    print(f"  skip    : {err}")
             if not pages:
+                if verbose:
+                    print(f"  result  : SKIP — no pages could be fetched")
                 finish_run(conn, run_id, "skipped", 0, 0, None, None, "No website pages could be fetched")
                 if progress:
                     progress(
@@ -270,10 +281,12 @@ def ai_extract_companies(
                         }
                     )
                 continue
-            extraction, usage = extract_with_ollama(company, pages, model)
+            extraction, usage = extract_with_ollama(company, pages, model, verbose=verbose)
             added = store_candidates(conn, run_id, company_id, extraction)
             candidates_added += added
             promoted = promote_candidates(conn, company_id, extraction) if promote else 0
+            if verbose:
+                _print_extraction_results(extraction, added, promoted, promote)
             finish_run(
                 conn,
                 run_id,
@@ -299,7 +312,7 @@ def ai_extract_companies(
                 )
         except Exception as exc:
             if verbose:
-                print(f"{company['id']} {company['name']}: AI extraction failed after {len(pages)} pages: {exc}")
+                print(f"  ERROR   : AI extraction failed after {len(pages)} page(s): {exc}")
             finish_run(conn, run_id, "failed", len(pages), 0, None, None, str(exc)[:500])
             if progress:
                 progress(
@@ -314,14 +327,54 @@ def ai_extract_companies(
                         "message": str(exc)[:200],
                     }
                 )
+    if verbose:
+        print(f"\nDone. Checked {checked} companies, read {pages_seen} pages, stored {candidates_added} candidates.")
     conn.commit()
     return checked, pages_seen, candidates_added
+
+
+def _print_extraction_results(extraction: dict[str, Any], stored: int, promoted: int, promote_mode: bool) -> None:
+    fields = extraction.get("company_fields", [])
+    execs = extraction.get("executives", [])
+    locations = extraction.get("locations", [])
+    intel = extraction.get("intel", [])
+    conflicts = extraction.get("conflicts", [])
+
+    for f in fields:
+        rec = f.get("recommendation", "review")
+        arrow = "→ promote" if rec == "promote" else f"→ {rec}"
+        print(f"  field   : {f.get('field')} = {str(f.get('value', ''))[:60]!r}  conf={f.get('confidence', 0):.2f}  {arrow}")
+
+    for e in execs:
+        name = f"{e.get('first_name', '')} {e.get('last_name', '')}".strip()
+        email = e.get("email") or ""
+        title = e.get("title") or ""
+        rec = e.get("recommendation", "review")
+        details = "  |  ".join(filter(None, [title, email]))
+        print(f"  exec    : {name}{' — ' + details if details else ''}  conf={e.get('confidence', 0):.2f}  → {rec}")
+
+    for loc in locations:
+        addr = ", ".join(filter(None, [loc.get("street"), loc.get("city"), loc.get("state"), loc.get("postal_code")]))
+        print(f"  location: {addr}  conf={loc.get('confidence', 0):.2f}  → {loc.get('recommendation', 'review')}")
+
+    if intel:
+        types = ", ".join(f"{i.get('intel_type', '?')} ({i.get('relevance_score', 0):.0f})" for i in intel[:4])
+        suffix = f" +{len(intel)-4} more" if len(intel) > 4 else ""
+        print(f"  intel   : {len(intel)} item(s) — {types}{suffix}")
+
+    if conflicts:
+        for c in conflicts:
+            print(f"  conflict: {c.get('field')} existing={c.get('existing_value')!r} vs new={c.get('candidate_value')!r}")
+
+    promote_tag = f", {promoted} promoted" if promote_mode else ""
+    print(f"  result  : {stored} candidate(s) stored{promote_tag}")
 
 
 def collect_pages(
     seed_url: str,
     max_pages: int,
     allow_insecure_tls: bool = False,
+    verbose: bool = False,
 ) -> tuple[list[AiPage], list[str]]:
     seed = clean_url(seed_url)
     if not seed:
@@ -340,11 +393,18 @@ def collect_pages(
         if not url or url in visited:
             continue
         visited.add(url)
+        if verbose:
+            print(f"  fetch   : [{len(pages) + 1}/{max_pages}] {url}", end="", flush=True)
         page, fetch_errors = fetch_page_with_scheme_fallbacks(url, visited, allow_insecure_tls)
         if not page:
             errors.append("; ".join(fetch_errors))
+            if verbose:
+                print(f" ✗ {fetch_errors[0][:60] if fetch_errors else 'failed'}")
             continue
         pages.append(AiPage(page.url, page.title, page.text[:MAX_PAGE_CHARS]))
+        if verbose:
+            chars = len(page.text[:MAX_PAGE_CHARS])
+            print(f" ✓ {chars:,} chars — {page.title[:50]}")
         for link in page.links:
             parsed = urllib.parse.urlparse(link)
             host = parsed.netloc.lower().removeprefix("www.")
@@ -435,7 +495,18 @@ def short_error(exc: Exception) -> str:
     return str(exc)[:140]
 
 
-def extract_with_ollama(company: sqlite3.Row, pages: list[AiPage], model: str) -> tuple[dict[str, Any], dict[str, int]]:
+def _parse_json_response(text: str) -> dict[str, Any]:
+    """Parse JSON from the model response, stripping markdown code fences if present."""
+    text = text.strip()
+    # Strip ```json ... ``` or ``` ... ``` fences
+    if text.startswith("```"):
+        end = text.rfind("```")
+        if end > 3:
+            text = text[text.index("\n") + 1:end].strip()
+    return json.loads(text)
+
+
+def extract_with_ollama(company: sqlite3.Row, pages: list[AiPage], model: str, verbose: bool = False) -> tuple[dict[str, Any], dict[str, int]]:
     if not pages:
         raise RuntimeError("No website pages were available for AI extraction")
 
@@ -449,7 +520,8 @@ def extract_with_ollama(company: sqlite3.Row, pages: list[AiPage], model: str) -
             "Return only facts explicitly supported by the supplied pages. "
             "Use empty strings for unknown optional values. "
             "Mark recommendation as promote only when confidence is at least 0.85 and the value does not conflict with existing data. "
-            "Mark conflicts when page evidence disagrees with existing company data."
+            "Mark conflicts when page evidence disagrees with existing company data. "
+            "Respond with raw JSON only. Do not include markdown, code fences, or any explanation outside the JSON object."
         ),
         "input": json.dumps(
             {
@@ -475,14 +547,31 @@ def extract_with_ollama(company: sqlite3.Row, pages: list[AiPage], model: str) -
                 "schema": EXTRACTION_SCHEMA,
             }
         },
-        "max_output_tokens": 4000,
+        "max_output_tokens": 1000,
     }
+    total_chars = sum(len(p.text) for p in pages)
+    if verbose:
+        existing = "  |  ".join(filter(None, [
+            f"phone: {company['phone']}" if company['phone'] else None,
+            f"email: {company['email']}" if company['email'] else None,
+        ])) or "no contact data"
+        print(f"  ai send : {len(pages)} page(s), {total_chars:,} chars → {model}")
+        print(f"            {existing}")
     raw = _call_ollama_api(payload, timeout=90)
     text = response_text(raw)
     if not text:
         raise RuntimeError("Ollama response did not include output text")
     usage = raw.get("usage") or {}
-    return json.loads(text), {
+    result = _parse_json_response(text)
+    if verbose:
+        in_tok = usage.get("prompt_tokens", 0)
+        out_tok = usage.get("completion_tokens", 0)
+        fields = result.get("company_fields", [])
+        execs = result.get("executives", [])
+        locs = result.get("locations", [])
+        intel = result.get("intel", [])
+        print(f"  ai reply: {in_tok}→{out_tok} tokens | {len(fields)} field(s), {len(execs)} exec(s), {len(locs)} location(s), {len(intel)} intel item(s)")
+    return result, {
         "input_tokens": int(usage.get("prompt_tokens") or 0),
         "output_tokens": int(usage.get("completion_tokens") or 0),
     }

@@ -34,9 +34,10 @@ def main() -> None:
     spider_parser = sub.add_parser("spider")
     spider_parser.add_argument("--naics")
     spider_parser.add_argument("--state")
-    spider_parser.add_argument("--limit", type=int, default=25)
+    spider_parser.add_argument("--limit", type=int, default=None, help="Max companies to process (default: all).")
     spider_parser.add_argument("--max-pages", type=int, default=8)
-    spider_parser.add_argument("--verbose", action="store_true", help="Print per-company and per-page progress.")
+    spider_parser.add_argument("--verbose", action="store_true", default=True, help="Print per-company and per-page progress (default: on).")
+    spider_parser.add_argument("--quiet", action="store_true", help="Suppress verbose output.")
 
     edgar_parser = sub.add_parser("enrich-edgar")
     edgar_parser.add_argument("--naics")
@@ -46,10 +47,11 @@ def main() -> None:
     ai_parser = sub.add_parser("ai-extract")
     ai_parser.add_argument("--naics")
     ai_parser.add_argument("--state")
-    ai_parser.add_argument("--limit", type=int, default=10)
+    ai_parser.add_argument("--limit", type=int, default=None, help="Max companies to process (default: all).")
     ai_parser.add_argument("--max-pages", type=int, default=5)
     ai_parser.add_argument("--model", default=DEFAULT_MODEL)
-    ai_parser.add_argument("--verbose", action="store_true", help="Print website crawl failures while extracting.")
+    ai_parser.add_argument("--verbose", action="store_true", default=True, help="Print per-company progress (default: on).")
+    ai_parser.add_argument("--quiet", action="store_true", help="Suppress verbose output.")
     ai_parser.add_argument(
         "--allow-insecure-tls",
         action="store_true",
@@ -78,7 +80,8 @@ def main() -> None:
         help="Use local search/heuristics first, then AI ranking. Default with --use-ai is OpenAI web search first.",
     )
     discover_parser.add_argument("--model", default=DEFAULT_DISCOVERY_MODEL)
-    discover_parser.add_argument("--verbose", action="store_true")
+    discover_parser.add_argument("--verbose", action="store_true", default=True, help="Print per-company progress (default: on).")
+    discover_parser.add_argument("--quiet", action="store_true", help="Suppress verbose output.")
     discover_parser.add_argument("--allow-insecure-tls", action="store_true")
     discover_parser.add_argument("--promote", action="store_true", help="Promote high-confidence website candidates.")
 
@@ -129,7 +132,7 @@ def main() -> None:
             print(f"Enrichment completed: saw {seen}, changed {changed}, rescored {rescored}")
         elif args.command == "spider":
             company_ids = select_company_ids(conn, args.naics, args.state, args.limit, run_table="spider_runs")
-            pages_seen, findings_added = spider_companies(conn, company_ids, args.max_pages, verbose=args.verbose)
+            pages_seen, findings_added = spider_companies(conn, company_ids, args.max_pages, verbose=args.verbose and not args.quiet)
             conn.execute(
                 """
                 INSERT INTO enrichment_jobs (
@@ -174,7 +177,7 @@ def main() -> None:
                     model=args.model,
                     max_pages=args.max_pages,
                     promote=args.promote,
-                    verbose=args.verbose,
+                    verbose=args.verbose and not args.quiet,
                     allow_insecure_tls=args.allow_insecure_tls,
                 )
             except RuntimeError as exc:
@@ -228,7 +231,7 @@ def main() -> None:
                     use_ai=args.use_ai,
                     promote=args.promote,
                     allow_insecure_tls=args.allow_insecure_tls,
-                    verbose=args.verbose,
+                    verbose=args.verbose and not args.quiet,
                     model=args.model,
                     search_first_ai=not args.local_search_first,
                 )
@@ -299,7 +302,7 @@ def select_company_ids(
     conn,
     naics: str | None,
     state: str | None,
-    limit: int,
+    limit: int | None,
     run_table: str | None = None,
 ) -> list[int]:
     """Select company IDs with a website.
@@ -307,6 +310,7 @@ def select_company_ids(
     When *run_table* is given (e.g. ``'spider_runs'`` or ``'ai_extraction_runs'``),
     companies are ordered by their most recent completed run — oldest (or never-run)
     first — so each successive invocation advances to a fresh batch.
+    When *limit* is None, all matching companies are selected.
     """
     where = ["cs.website IS NOT NULL"]
     params: list = []
@@ -318,6 +322,7 @@ def select_company_ids(
         params.append(state.upper())
 
     where_sql = "WHERE " + " AND ".join(where)
+    limit_sql = "LIMIT ?" if limit is not None else ""
 
     if run_table:
         sql = (
@@ -327,7 +332,7 @@ def select_company_ids(
             f" {where_sql}"
             f" GROUP BY cs.id"
             f" ORDER BY last_run ASC, cs.quality_score ASC"
-            f" LIMIT ?"
+            f" {limit_sql}"
         )
     else:
         sql = (
@@ -335,10 +340,12 @@ def select_company_ids(
             f" FROM company_search cs"
             f" {where_sql}"
             f" ORDER BY cs.quality_score ASC"
-            f" LIMIT ?"
+            f" {limit_sql}"
         )
 
-    rows = conn.execute(sql, (*params, limit)).fetchall()
+    if limit is not None:
+        params.append(limit)
+    rows = conn.execute(sql, params).fetchall()
     return [int(row["id"]) for row in rows]
 
 

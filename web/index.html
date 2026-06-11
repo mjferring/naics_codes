@@ -12,7 +12,12 @@
         <h1>Business Intelligence Builder</h1>
         <p>NAICS-targeted company records, enrichment coverage, and sales data quality.</p>
       </div>
-      <button id="refresh" title="Refresh data">Refresh</button>
+      <div class="topbar-actions">
+        <a class="topbar-button" href="/api/export-pdf" target="_blank">Export PDF</a>
+        <a class="topbar-button" href="/unlikely">Paint Unlikely</a>
+        <a class="topbar-button" href="/dedup">Find Duplicates</a>
+        <button id="refresh" title="Refresh data">Refresh</button>
+      </div>
     </header>
 
     <main>
@@ -20,131 +25,8 @@
 
       <section class="workspace">
         <aside class="filters" aria-label="Company filters">
-          <form class="import-panel" id="importForm">
-            <strong>Import CSV</strong>
-            <label>
-              Source label
-              <input id="importSource" placeholder="trade_show_list">
-            </label>
-            <label>
-              CSV file
-              <input id="csvFile" type="file" accept=".csv,text/csv">
-            </label>
-            <button type="submit">Import Companies</button>
-            <div class="import-status" id="importStatus">Supports company, location, NAICS/SIC, profile, expense, executive contact, and source fields.</div>
-          </form>
 
-          <form class="import-panel" id="addCompanyForm">
-            <strong>Add Company</strong>
-            <label>
-              Name <span style="color:var(--accent)">*</span>
-              <input id="addName" placeholder="Acme Corp" required>
-            </label>
-            <label>
-              Website
-              <input id="addWebsite" type="url" placeholder="https://example.com">
-            </label>
-            <label>
-              Phone
-              <input id="addPhone" placeholder="555-555-5555">
-            </label>
-            <label>
-              Email
-              <input id="addEmail" type="email" placeholder="info@example.com">
-            </label>
-            <label>
-              Street
-              <input id="addStreet" placeholder="123 Main St">
-            </label>
-            <label>
-              City
-              <input id="addCity" placeholder="Austin">
-            </label>
-            <label>
-              State
-              <input id="addState" maxlength="2" placeholder="TX">
-            </label>
-            <label>
-              NAICS code
-              <input id="addNaics" inputmode="numeric" placeholder="541511">
-            </label>
-            <button type="submit">Add Company</button>
-            <div class="import-status" id="addCompanyStatus"></div>
-          </form>
-
-          <form class="spider-panel" id="edgarForm">
-            <strong>SEC EDGAR Filings</strong>
-            <label>
-              Limit
-              <input id="edgarLimit" type="number" min="1" max="2000" value="100">
-            </label>
-            <button type="submit">Search Public Filings</button>
-            <div class="import-status" id="edgarStatus">Finds 8-K, 10-K, S-1, and ownership disclosures for publicly traded companies.</div>
-          </form>
-
-          <form class="spider-panel" id="spiderForm">
-            <strong>Run Spider</strong>
-            <label>
-              Limit (blank = all)
-              <input id="spiderLimit" type="number" min="1" placeholder="All">
-            </label>
-            <label>
-              Max pages each
-              <input id="spiderMaxPages" type="number" min="1" max="25" value="5">
-            </label>
-            <button type="submit">Run Spider</button>
-            <div class="job-progress" id="spiderProgress" hidden>
-              <div class="job-progress-bar"><span></span></div>
-              <div class="import-status" id="spiderStatus">Waiting.</div>
-            </div>
-          </form>
-
-          <form class="spider-panel" id="websiteDiscoverForm">
-            <strong>Fix Websites</strong>
-            <label>
-              State
-              <input id="websiteDiscoverState" maxlength="2" placeholder="Current filter">
-            </label>
-            <label>
-              Limit
-              <input id="websiteDiscoverLimit" type="number" min="1" placeholder="Current filter">
-            </label>
-            <label class="check-label">
-              <input id="websiteDiscoverPromote" type="checkbox" checked>
-              Promote high-confidence websites
-            </label>
-            <button type="submit">Find Official Websites</button>
-            <div class="job-progress" id="websiteDiscoverProgress" hidden>
-              <div class="job-progress-bar"><span></span></div>
-              <div class="import-status" id="websiteDiscoverStatus">Waiting.</div>
-            </div>
-          </form>
-
-          <form class="spider-panel" id="aiExtractForm">
-            <strong>Improve From Websites</strong>
-            <label>
-              Limit
-              <input id="aiExtractLimit" type="number" min="1" placeholder="Current filter">
-            </label>
-            <label>
-              Max pages each
-              <input id="aiExtractMaxPages" type="number" min="1" max="25" value="5">
-            </label>
-            <label class="check-label">
-              <input id="aiExtractPromote" type="checkbox" checked>
-              Promote high-confidence fields
-            </label>
-            <label class="check-label">
-              <input id="aiExtractInsecureTls" type="checkbox" checked>
-              Allow broken TLS
-            </label>
-            <button type="submit">Run AI Extraction</button>
-            <div class="job-progress" id="aiExtractProgress" hidden>
-              <div class="job-progress-bar"><span></span></div>
-              <div class="import-status" id="aiExtractStatus">Waiting.</div>
-            </div>
-          </form>
-
+          <!-- Search & filters at the top -->
           <label>
             Search
             <input id="q" type="search" placeholder="Company, city, website">
@@ -153,39 +35,184 @@
             NAICS starts with
             <input id="naics" inputmode="numeric" placeholder="5415">
           </label>
-          <label>
-            State
-            <input id="state" maxlength="2" placeholder="TX">
-          </label>
-          <label>
-            Min quality
-            <input id="min_score" type="number" min="0" max="100" step="5" value="0">
-          </label>
-          <label>
-            Min marketing
-            <input id="min_marketing" type="number" min="0" max="100" step="5" value="0">
-          </label>
-          <label>
-            Sort by
-            <select id="sort">
-              <option value="quality_score">Quality score</option>
-              <option value="marketing_score">Marketing readiness</option>
-              <option value="name">Name</option>
-              <option value="state">State</option>
-              <option value="naics">NAICS</option>
-              <option value="employees">Employees</option>
-              <option value="revenue">Revenue</option>
-              <option value="updated">Updated</option>
-            </select>
-          </label>
-          <label>
-            Direction
-            <select id="dir">
-              <option value="desc">Descending</option>
-              <option value="asc">Ascending</option>
-            </select>
-          </label>
+          <div class="filter-row">
+            <label>
+              State
+              <input id="state" maxlength="2" placeholder="TX">
+            </label>
+            <label>
+              Min quality
+              <input id="min_score" type="number" min="0" max="100" step="5" value="0">
+            </label>
+            <label>
+              Min marketing
+              <input id="min_marketing" type="number" min="0" max="100" step="5" value="0">
+            </label>
+          </div>
+          <div class="filter-row">
+            <label>
+              Sort by
+              <select id="sort">
+                <option value="quality_score">Quality score</option>
+                <option value="marketing_score">Marketing readiness</option>
+                <option value="name">Name</option>
+                <option value="state">State</option>
+                <option value="naics">NAICS</option>
+                <option value="employees">Employees</option>
+                <option value="revenue">Revenue</option>
+                <option value="updated">Updated</option>
+              </select>
+            </label>
+            <label>
+              Direction
+              <select id="dir">
+                <option value="desc">Descending</option>
+                <option value="asc">Ascending</option>
+              </select>
+            </label>
+          </div>
           <button id="apply">Apply Filters</button>
+
+          <hr class="sidebar-divider">
+
+          <!-- Collapsible data entry panels -->
+          <details class="tool-section">
+            <summary>Import CSV</summary>
+            <form class="import-panel tool-form" id="importForm">
+              <label>
+                Source label
+                <input id="importSource" placeholder="trade_show_list">
+              </label>
+              <label>
+                CSV file
+                <input id="csvFile" type="file" accept=".csv,text/csv">
+              </label>
+              <button type="submit">Import Companies</button>
+              <div class="import-status" id="importStatus">Supports company, location, NAICS/SIC, profile, expense, executive contact, and source fields.</div>
+            </form>
+          </details>
+
+          <details class="tool-section">
+            <summary>Add Company</summary>
+            <form class="import-panel tool-form" id="addCompanyForm">
+              <label>
+                Name <span style="color:var(--accent)">*</span>
+                <input id="addName" placeholder="Acme Corp" required>
+              </label>
+              <label>
+                Website
+                <input id="addWebsite" type="url" placeholder="https://example.com">
+              </label>
+              <label>
+                Phone
+                <input id="addPhone" placeholder="555-555-5555">
+              </label>
+              <label>
+                Email
+                <input id="addEmail" type="email" placeholder="info@example.com">
+              </label>
+              <label>
+                Street
+                <input id="addStreet" placeholder="123 Main St">
+              </label>
+              <label>
+                City
+                <input id="addCity" placeholder="Austin">
+              </label>
+              <label>
+                State
+                <input id="addState" maxlength="2" placeholder="TX">
+              </label>
+              <label>
+                NAICS code
+                <input id="addNaics" inputmode="numeric" placeholder="541511">
+              </label>
+              <button type="submit">Add Company</button>
+              <div class="import-status" id="addCompanyStatus"></div>
+            </form>
+          </details>
+
+          <details class="tool-section">
+            <summary>SEC EDGAR Filings</summary>
+            <form class="spider-panel tool-form" id="edgarForm">
+              <label>
+                Limit
+                <input id="edgarLimit" type="number" min="1" max="2000" value="100">
+              </label>
+              <button type="submit">Search Public Filings</button>
+              <div class="import-status" id="edgarStatus">Finds 8-K, 10-K, S-1, and ownership disclosures for publicly traded companies.</div>
+            </form>
+          </details>
+
+          <details class="tool-section">
+            <summary>Run Spider</summary>
+            <form class="spider-panel tool-form" id="spiderForm">
+              <label>
+                Limit (blank = all)
+                <input id="spiderLimit" type="number" min="1" placeholder="All">
+              </label>
+              <label>
+                Max pages each
+                <input id="spiderMaxPages" type="number" min="1" max="25" value="5">
+              </label>
+              <button type="submit">Run Spider</button>
+              <div class="job-progress" id="spiderProgress" hidden>
+                <div class="job-progress-bar"><span></span></div>
+                <div class="import-status" id="spiderStatus">Waiting.</div>
+              </div>
+            </form>
+          </details>
+
+          <details class="tool-section">
+            <summary>Fix Websites</summary>
+            <form class="spider-panel tool-form" id="websiteDiscoverForm">
+              <label>
+                State
+                <input id="websiteDiscoverState" maxlength="2" placeholder="Current filter">
+              </label>
+              <label>
+                Limit
+                <input id="websiteDiscoverLimit" type="number" min="1" placeholder="Current filter">
+              </label>
+              <label class="check-label">
+                <input id="websiteDiscoverPromote" type="checkbox" checked>
+                Promote high-confidence websites
+              </label>
+              <button type="submit">Find Official Websites</button>
+              <div class="job-progress" id="websiteDiscoverProgress" hidden>
+                <div class="job-progress-bar"><span></span></div>
+                <div class="import-status" id="websiteDiscoverStatus">Waiting.</div>
+              </div>
+            </form>
+          </details>
+
+          <details class="tool-section">
+            <summary>Improve From Websites</summary>
+            <form class="spider-panel tool-form" id="aiExtractForm">
+              <label>
+                Limit
+                <input id="aiExtractLimit" type="number" min="1" placeholder="Current filter">
+              </label>
+              <label>
+                Max pages each
+                <input id="aiExtractMaxPages" type="number" min="1" max="25" value="5">
+              </label>
+              <label class="check-label">
+                <input id="aiExtractPromote" type="checkbox" checked>
+                Promote high-confidence fields
+              </label>
+              <label class="check-label">
+                <input id="aiExtractInsecureTls" type="checkbox" checked>
+                Allow broken TLS
+              </label>
+              <button type="submit">Run AI Extraction</button>
+              <div class="job-progress" id="aiExtractProgress" hidden>
+                <div class="job-progress-bar"><span></span></div>
+                <div class="import-status" id="aiExtractStatus">Waiting.</div>
+              </div>
+            </form>
+          </details>
+
         </aside>
 
         <section class="results">
@@ -205,6 +232,7 @@
                   <th>Size</th>
                   <th>Quality</th>
                   <th>Marketing</th>
+                  <th>Paint</th>
                 </tr>
               </thead>
               <tbody id="companies"></tbody>
@@ -214,10 +242,6 @@
             <button id="loadMore" class="loadmore-btn" style="display:none">Load more</button>
           </div>
         </section>
-
-        <aside class="detail" id="detail">
-          <div class="empty">Select a company to inspect its data sources and enrichment history.</div>
-        </aside>
       </section>
     </main>
 

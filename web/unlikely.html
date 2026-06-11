@@ -1,0 +1,131 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Paint Unlikely Companies</title>
+    <link rel="stylesheet" href="/styles.css">
+  </head>
+  <body>
+    <header class="topbar">
+      <div>
+        <h1>Paint Unlikely</h1>
+        <p>Companies marked as unlikely painting prospects.</p>
+      </div>
+      <div class="topbar-actions">
+        <a class="topbar-button" href="/">Main List</a>
+      </div>
+    </header>
+
+    <main>
+      <section class="workspace" style="grid-template-columns: 1fr">
+        <section class="results">
+          <div class="resultbar">
+            <strong id="total">0 companies</strong>
+          </div>
+          <div class="tablewrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Company</th>
+                  <th>NAICS</th>
+                  <th>Location</th>
+                  <th>Reach</th>
+                  <th>Size</th>
+                  <th>Quality</th>
+                  <th>Marketing</th>
+                  <th></th>
+                </tr>
+              </thead>
+              <tbody id="companies"></tbody>
+            </table>
+          </div>
+          <div class="loadmore-bar">
+            <button id="loadMore" class="loadmore-btn" style="display:none">Load more</button>
+          </div>
+        </section>
+      </section>
+    </main>
+
+    <script>
+const state = { offset: 0, total: 0, loaded: 0 };
+
+function $(id) { return document.getElementById(id); }
+function text(v, fallback = "Unknown") { return v != null && v !== "" ? String(v).replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;") : fallback; }
+function number(v) { return v != null ? Number(v).toLocaleString() : "—"; }
+function money(v) { return v != null ? "$" + Number(v).toLocaleString() : "—"; }
+function urlAttr(v) { const s = String(v||""); return /^https?:\/\//i.test(s) ? s.replace(/"/g,"%22") : "#"; }
+function qualityClass(score) { if (score < 55) return "low"; if (score < 75) return "mid"; return "high"; }
+
+function renderRow(c) {
+  return `
+    <tr data-id="${c.id}">
+      <td>
+        <a class="company-name company-link" href="/company/${c.id}">${text(c.name)}</a>
+        <div class="subtle">${c.website ? `<a href="${urlAttr(c.website)}" target="_blank" rel="noreferrer">${text(c.website)}</a>` : "No website"}</div>
+      </td>
+      <td>
+        <div>${text(c.primary_naics)}</div>
+        <div class="subtle">${text(c.naics_title, "")}</div>
+      </td>
+      <td>
+        <div>${[c.city, c.state].filter(Boolean).join(", ") || "Unknown"}</div>
+        <div class="subtle">${text(c.postal_code, "")}</div>
+      </td>
+      <td>
+        <div>${text(c.phone)}</div>
+        <div class="subtle">${text(c.email, "")}</div>
+      </td>
+      <td>
+        <div>${number(c.employee_count)} employees</div>
+        <div class="subtle">${money(c.annual_revenue)}</div>
+      </td>
+      <td><span class="badge ${qualityClass(c.quality_score)}">${c.quality_grade} ${c.quality_score}</span></td>
+      <td><span class="badge ${qualityClass(c.marketing_score)}">${c.marketing_grade} ${c.marketing_score}</span></td>
+      <td><button class="paint-toggle" data-id="${c.id}" title="Remove from unlikely">Restore</button></td>
+    </tr>
+  `;
+}
+
+async function load(append = false) {
+  if (!append) state.offset = 0;
+  const p = new URLSearchParams({ paint_unlikely: "1", limit: "100", offset: String(state.offset) });
+  const res = await fetch(`/api/companies?${p}`);
+  const data = await res.json();
+  state.total = data.total;
+  const rows = data.companies.map(renderRow).join("");
+  if (append) {
+    $("companies").innerHTML += rows;
+    state.loaded += data.companies.length;
+  } else {
+    $("companies").innerHTML = rows;
+    state.loaded = data.companies.length;
+  }
+  $("total").textContent = `${state.total.toLocaleString()} companies`;
+  $("loadMore").style.display = state.loaded < state.total ? "" : "none";
+}
+
+$("companies").addEventListener("click", async (event) => {
+  const btn = event.target.closest(".paint-toggle");
+  if (!btn) return;
+  const id = btn.dataset.id;
+  btn.disabled = true;
+  await fetch(`/api/companies/${id}`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ table: "company", field: "paint_unlikely", value: "0" }),
+  });
+  btn.closest("tr").remove();
+  state.total = Math.max(0, state.total - 1);
+  $("total").textContent = `${state.total.toLocaleString()} companies`;
+});
+
+$("loadMore").addEventListener("click", async () => {
+  state.offset += 100;
+  await load(true);
+});
+
+load();
+    </script>
+  </body>
+</html>

@@ -52,6 +52,12 @@ def list_companies(conn: sqlite3.Connection, query_string: str) -> dict:
         where.append("marketing_score >= ?")
         values.append(min_marketing)
 
+    paint_unlikely = first(params, "paint_unlikely")
+    if paint_unlikely == "1":
+        where.append("paint_unlikely = 1")
+    elif paint_unlikely != "all":
+        where.append("paint_unlikely = 0")
+
     order_by = first(params, "sort") or "quality_score"
     allowed_sort = {
         "name": "name COLLATE NOCASE",
@@ -207,6 +213,7 @@ def stats(conn: sqlite3.Connection) -> dict:
 COMPANY_EDITABLE_FIELDS = {
     "name", "website", "phone", "email", "linkedin_url",
     "employee_count", "annual_revenue", "primary_naics", "naics_title",
+    "paint_unlikely",
 }
 PROFILE_EDITABLE_FIELDS = {
     "description", "parent_company_name", "fax", "type_of_business",
@@ -266,6 +273,8 @@ def update_company_field(conn: sqlite3.Connection, company_id: int, table: str, 
             value = to_int(value)
         elif field == "annual_revenue":
             value = to_float(value)
+        elif field == "paint_unlikely":
+            value = 1 if str(value).lower() in ("1", "true", "yes") else 0
         elif field == "website":
             value = clean_url(value) if value else None
         if value is None:

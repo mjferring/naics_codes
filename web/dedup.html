@@ -1,0 +1,561 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Duplicate Finder — Business Intelligence</title>
+    <link rel="stylesheet" href="/styles.css">
+    <style>
+      .dedup-main {
+        max-width: 1100px;
+        margin: 0 auto;
+      }
+
+      .dedup-section-header {
+        display: flex;
+        align-items: baseline;
+        gap: 12px;
+        margin: 28px 0 14px;
+      }
+
+      .dedup-section-header h2 {
+        font-size: 18px;
+      }
+
+      .dedup-count {
+        padding: 2px 8px;
+        border-radius: 999px;
+        background: var(--accent-weak);
+        color: var(--accent);
+        font-size: 12px;
+        font-weight: 700;
+      }
+
+      .dedup-count.warn {
+        background: #fee4e2;
+        color: var(--bad);
+      }
+
+      .merge-all-btn {
+        margin-left: auto;
+        font-size: 13px;
+        padding: 7px 14px;
+      }
+
+      .dedup-group {
+        margin-bottom: 16px;
+        border: 1px solid var(--line);
+        border-radius: 8px;
+        background: #fff;
+        overflow: hidden;
+      }
+
+      .dedup-group-header {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        padding: 10px 16px;
+        background: #f9fafb;
+        border-bottom: 1px solid var(--line);
+        font-size: 12px;
+        color: var(--muted);
+      }
+
+      .dedup-group-header strong {
+        color: var(--ink);
+        font-size: 13px;
+      }
+
+      .dedup-row {
+        display: grid;
+        grid-template-columns: 24px 1fr auto;
+        align-items: center;
+        gap: 12px;
+        padding: 12px 16px;
+        border-bottom: 1px solid #f0f2f5;
+      }
+
+      .dedup-row:last-child {
+        border-bottom: none;
+      }
+
+      .dedup-row.keeper {
+        background: #f0fbf9;
+      }
+
+      .dedup-row input[type="radio"] {
+        width: auto;
+        margin: 0;
+        accent-color: var(--accent);
+        cursor: pointer;
+      }
+
+      .dedup-info {
+        display: grid;
+        gap: 2px;
+      }
+
+      .dedup-name {
+        font-weight: 700;
+        color: var(--ink);
+      }
+
+      .dedup-meta {
+        color: var(--muted);
+        font-size: 12px;
+      }
+
+      .dedup-scores {
+        display: flex;
+        gap: 6px;
+        align-items: center;
+        font-size: 12px;
+        font-weight: 700;
+        color: var(--muted);
+        white-space: nowrap;
+      }
+
+      .dedup-merge-btn {
+        display: block;
+        width: 100%;
+        margin: 0;
+        padding: 10px;
+        background: var(--accent);
+        color: #fff;
+        border: none;
+        border-radius: 0 0 8px 8px;
+        font-size: 13px;
+        font-weight: 700;
+        cursor: pointer;
+        text-align: center;
+      }
+
+      .dedup-merge-btn:hover {
+        background: #0b5f59;
+      }
+
+      .dedup-merge-btn:disabled {
+        opacity: 0.5;
+        cursor: default;
+      }
+
+      /* Likely duplicates table */
+      .likely-group {
+        margin-bottom: 16px;
+        border: 1px solid var(--line);
+        border-radius: 8px;
+        background: #fff;
+        overflow: hidden;
+      }
+
+      .likely-group-header {
+        padding: 10px 16px;
+        background: #f9fafb;
+        border-bottom: 1px solid var(--line);
+        font-size: 13px;
+        font-weight: 700;
+      }
+
+      .likely-row {
+        display: grid;
+        grid-template-columns: 1fr auto;
+        align-items: center;
+        gap: 12px;
+        padding: 11px 16px;
+        border-bottom: 1px solid #f0f2f5;
+      }
+
+      .likely-row:last-child {
+        border-bottom: none;
+      }
+
+      .likely-actions {
+        display: flex;
+        gap: 6px;
+        align-items: center;
+        white-space: nowrap;
+      }
+
+      .delete-btn {
+        padding: 5px 10px;
+        font-size: 12px;
+        font-weight: 700;
+        background: #fff;
+        border: 1px solid #fca5a5;
+        color: var(--bad);
+        border-radius: 5px;
+        cursor: pointer;
+      }
+
+      .delete-btn:hover {
+        background: #fee2e2;
+      }
+
+      .delete-btn:disabled {
+        opacity: 0.4;
+        cursor: default;
+      }
+
+      .open-btn {
+        padding: 5px 10px;
+        font-size: 12px;
+        font-weight: 700;
+        background: var(--accent-weak);
+        border: 1px solid var(--accent);
+        color: var(--accent);
+        border-radius: 5px;
+        cursor: pointer;
+        text-decoration: none;
+        display: inline-flex;
+        align-items: center;
+      }
+
+      .open-btn:hover {
+        background: var(--accent);
+        color: #fff;
+      }
+
+      .keeper-badge {
+        display: inline-flex;
+        align-items: center;
+        padding: 1px 6px;
+        border-radius: 4px;
+        background: var(--accent-weak);
+        color: var(--accent);
+        font-size: 11px;
+        font-weight: 700;
+        text-transform: uppercase;
+      }
+
+      .empty-state {
+        padding: 48px 24px;
+        text-align: center;
+        color: var(--muted);
+        border: 1px dashed var(--line);
+        border-radius: 8px;
+        margin-bottom: 16px;
+      }
+
+      .loading-state {
+        padding: 48px 24px;
+        text-align: center;
+        color: var(--muted);
+      }
+
+      .toast {
+        position: fixed;
+        bottom: 24px;
+        right: 24px;
+        padding: 12px 18px;
+        border-radius: 8px;
+        background: var(--ink);
+        color: #fff;
+        font-size: 14px;
+        font-weight: 600;
+        z-index: 999;
+        animation: slide-in 0.2s ease;
+        box-shadow: 0 4px 12px rgba(0,0,0,0.2);
+      }
+
+      .toast.success { background: var(--good); }
+      .toast.error   { background: var(--bad); }
+
+      @keyframes slide-in {
+        from { transform: translateY(12px); opacity: 0; }
+        to   { transform: translateY(0);    opacity: 1; }
+      }
+    </style>
+  </head>
+  <body>
+    <header class="topbar">
+      <div>
+        <a class="back-link" href="/">← Back to Companies</a>
+        <h1>Duplicate Finder</h1>
+        <p>Find and merge duplicate company records.</p>
+      </div>
+    </header>
+
+    <main style="padding: 24px 32px 48px;">
+      <div class="dedup-main" id="root">
+        <div class="loading-state">Scanning for duplicates…</div>
+      </div>
+    </main>
+
+    <script>
+      function escapeHtml(v) {
+        return String(v ?? "")
+          .replaceAll("&","&amp;").replaceAll("<","&lt;")
+          .replaceAll(">","&gt;").replaceAll('"',"&quot;");
+      }
+
+      function text(v, fallback = "—") {
+        return escapeHtml(v === null || v === undefined || v === "" ? fallback : v);
+      }
+
+      function fmt(v) { return v !== null && v !== undefined && v !== "" ? v : "—"; }
+
+      function showToast(message, type = "") {
+        const el = document.createElement("div");
+        el.className = `toast ${type}`;
+        el.textContent = message;
+        document.body.appendChild(el);
+        setTimeout(() => el.remove(), 3000);
+      }
+
+      async function loadDedup() {
+        const res = await fetch("/api/dedup");
+        const data = await res.json();
+        renderAll(data);
+      }
+
+      function renderAll(data) {
+        const root = document.getElementById("root");
+        const exactGroups = data.exact || [];
+        const likelyGroups = data.likely || [];
+
+        root.innerHTML = `
+          <div class="dedup-section-header">
+            <h2>Exact Duplicates</h2>
+            <span class="dedup-count warn" id="exactCount">${exactGroups.length} group${exactGroups.length !== 1 ? "s" : ""}</span>
+            ${exactGroups.length > 1 ? `<button class="merge-all-btn" id="mergeAllBtn">Merge All Groups</button>` : ""}
+          </div>
+          <div id="exactList">
+            ${exactGroups.length === 0
+              ? `<div class="empty-state">No exact duplicates found.</div>`
+              : exactGroups.map((g, i) => renderExactGroup(g, i)).join("")}
+          </div>
+
+          <div class="dedup-section-header">
+            <h2>Likely Duplicates</h2>
+            <span class="dedup-count" id="likelyCount">${likelyGroups.length} group${likelyGroups.length !== 1 ? "s" : ""}</span>
+          </div>
+          <p style="color:var(--muted);font-size:13px;margin-bottom:14px;">
+            Same name, different phone or address. Review and delete the record you don't want to keep.
+          </p>
+          <div id="likelyList">
+            ${likelyGroups.length === 0
+              ? `<div class="empty-state">No likely duplicates found.</div>`
+              : likelyGroups.map((g, i) => renderLikelyGroup(g, i)).join("")}
+          </div>
+        `;
+
+        // Wire up exact group merge buttons
+        exactGroups.forEach((g, i) => {
+          document.getElementById(`mergeBtn-${i}`)?.addEventListener("click", () => mergeGroup(g, i));
+        });
+
+        // Wire up merge-all button
+        document.getElementById("mergeAllBtn")?.addEventListener("click", () => mergeAll(exactGroups));
+
+        // Wire up likely delete buttons
+        document.querySelectorAll(".delete-btn[data-id]").forEach(btn => {
+          btn.addEventListener("click", () => deleteCompany(parseInt(btn.dataset.id), btn));
+        });
+      }
+
+      function renderExactGroup(group, idx) {
+        const companies = group.companies;
+        const matchKey = group.key;
+        const matchDesc = [
+          matchKey.phone ? `Phone: ${matchKey.phone}` : null,
+          matchKey.street ? `Street: ${matchKey.street}` : null,
+        ].filter(Boolean).join(" · ");
+
+        return `
+          <div class="dedup-group" id="exact-group-${idx}">
+            <div class="dedup-group-header">
+              <strong>${text(companies[0].name)}</strong>
+              <span>${matchDesc}</span>
+              <span style="margin-left:auto">${companies.length} records</span>
+            </div>
+            ${companies.map((c, ci) => `
+              <div class="dedup-row ${ci === 0 ? "keeper" : ""}" id="exact-row-${idx}-${ci}">
+                <input type="radio" name="keep-${idx}" value="${c.id}" ${ci === 0 ? "checked" : ""}
+                  title="Keep this record">
+                <div class="dedup-info">
+                  <div class="dedup-name">
+                    ${text(c.name)}
+                    ${ci === 0 ? '<span class="keeper-badge">Keep</span>' : ""}
+                  </div>
+                  <div class="dedup-meta">
+                    ${[
+                      c.phone ? `📞 ${c.phone}` : null,
+                      c.email ? `✉ ${c.email}` : null,
+                      c.website ? `🌐 ${c.website}` : null,
+                      [c.street, c.city, c.state].filter(Boolean).join(", ") || null,
+                    ].filter(Boolean).join(" · ") || "No contact details"}
+                  </div>
+                </div>
+                <div class="dedup-scores">
+                  <span>Q: ${c.quality_score ?? "—"}</span>
+                  <span>M: ${c.marketing_score ?? "—"}</span>
+                  <a class="open-btn" href="/company/${c.id}" target="_blank">View</a>
+                </div>
+              </div>
+            `).join("")}
+            <button class="dedup-merge-btn" id="mergeBtn-${idx}">
+              Merge — keep selected record, combine all data
+            </button>
+          </div>
+        `;
+      }
+
+      function renderLikelyGroup(group, idx) {
+        const companies = group.companies;
+        return `
+          <div class="likely-group" id="likely-group-${idx}">
+            <div class="likely-group-header">${text(companies[0].name)}</div>
+            ${companies.map(c => `
+              <div class="likely-row" id="likely-row-${c.id}">
+                <div class="dedup-info">
+                  <div class="dedup-name">${text(c.name)}</div>
+                  <div class="dedup-meta">
+                    ${[
+                      c.phone ? `📞 ${c.phone}` : null,
+                      c.email ? `✉ ${c.email}` : null,
+                      c.website ? `🌐 ${c.website}` : null,
+                      [c.street, c.city, c.state].filter(Boolean).join(", ") || null,
+                      `Q: ${c.quality_score ?? "—"} · M: ${c.marketing_score ?? "—"}`,
+                    ].filter(Boolean).join(" · ") || "No contact details"}
+                  </div>
+                </div>
+                <div class="likely-actions">
+                  <a class="open-btn" href="/company/${c.id}" target="_blank">View</a>
+                  <button class="delete-btn" data-id="${c.id}">Delete</button>
+                </div>
+              </div>
+            `).join("")}
+          </div>
+        `;
+      }
+
+      async function mergeGroup(group, idx) {
+        const radios = document.querySelectorAll(`input[name="keep-${idx}"]`);
+        let keepId = null;
+        radios.forEach(r => { if (r.checked) keepId = parseInt(r.value); });
+        if (!keepId) return;
+
+        const deleteIds = group.companies.map(c => c.id).filter(id => id !== keepId);
+        const btn = document.getElementById(`mergeBtn-${idx}`);
+        if (btn) { btn.disabled = true; btn.textContent = "Merging…"; }
+
+        try {
+          const res = await fetch("/api/dedup/merge", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ keep_id: keepId, delete_ids: deleteIds }),
+          });
+          const data = await res.json();
+          if (!res.ok || data.error) {
+            showToast(data.error || "Merge failed", "error");
+            if (btn) { btn.disabled = false; btn.textContent = "Merge — keep selected record, combine all data"; }
+            return;
+          }
+          showToast(`Merged ${data.merged} record${data.merged !== 1 ? "s" : ""} into company #${data.kept_id}`, "success");
+          document.getElementById(`exact-group-${idx}`)?.remove();
+          updateExactCount();
+        } catch (e) {
+          showToast("Network error during merge", "error");
+          if (btn) { btn.disabled = false; btn.textContent = "Merge — keep selected record, combine all data"; }
+        }
+      }
+
+      async function mergeAll(groups) {
+        const btn = document.getElementById("mergeAllBtn");
+        if (btn) { btn.disabled = true; btn.textContent = "Merging all…"; }
+
+        let total = 0;
+        for (let i = 0; i < groups.length; i++) {
+          const group = groups[i];
+          const radios = document.querySelectorAll(`input[name="keep-${i}"]`);
+          let keepId = null;
+          radios.forEach(r => { if (r.checked) keepId = parseInt(r.value); });
+          if (!keepId) keepId = group.companies[0].id;
+
+          const deleteIds = group.companies.map(c => c.id).filter(id => id !== keepId);
+          try {
+            const res = await fetch("/api/dedup/merge", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ keep_id: keepId, delete_ids: deleteIds }),
+            });
+            const data = await res.json();
+            if (res.ok && !data.error) {
+              total += data.merged;
+              document.getElementById(`exact-group-${i}`)?.remove();
+            }
+          } catch {}
+        }
+
+        showToast(`Merged all exact duplicates (${total} records removed)`, "success");
+        updateExactCount();
+        if (btn) btn.remove();
+      }
+
+      async function deleteCompany(id, btn) {
+        if (!confirm(`Delete company #${id}? This cannot be undone.`)) return;
+        btn.disabled = true;
+        btn.textContent = "Deleting…";
+
+        try {
+          const res = await fetch(`/api/companies/${id}`, { method: "DELETE" });
+          const data = await res.json();
+          if (!res.ok || data.error) {
+            showToast(data.error || "Delete failed", "error");
+            btn.disabled = false;
+            btn.textContent = "Delete";
+            return;
+          }
+          showToast(`Deleted company #${id}`, "success");
+          const row = document.getElementById(`likely-row-${id}`);
+          if (row) {
+            const group = row.closest(".likely-group");
+            row.remove();
+            // If only 1 row left in group, remove the group entirely
+            if (group && group.querySelectorAll(".likely-row").length === 0) {
+              group.remove();
+              updateLikelyCount();
+            }
+          }
+        } catch (e) {
+          showToast("Network error", "error");
+          btn.disabled = false;
+          btn.textContent = "Delete";
+        }
+      }
+
+      function updateExactCount() {
+        const remaining = document.querySelectorAll(".dedup-group").length;
+        const el = document.getElementById("exactCount");
+        if (el) el.textContent = `${remaining} group${remaining !== 1 ? "s" : ""}`;
+      }
+
+      function updateLikelyCount() {
+        const remaining = document.querySelectorAll(".likely-group").length;
+        const el = document.getElementById("likelyCount");
+        if (el) el.textContent = `${remaining} group${remaining !== 1 ? "s" : ""}`;
+      }
+
+      // Radio selection: update "keeper" highlight
+      document.addEventListener("change", (e) => {
+        if (e.target.type === "radio" && e.target.name.startsWith("keep-")) {
+          const idx = e.target.name.replace("keep-", "");
+          document.querySelectorAll(`#exact-group-${idx} .dedup-row`).forEach(row => {
+            const radio = row.querySelector("input[type=radio]");
+            const isKeeper = radio && radio.checked;
+            row.classList.toggle("keeper", isKeeper);
+            const badge = row.querySelector(".keeper-badge");
+            if (badge) badge.remove();
+            if (isKeeper) {
+              row.querySelector(".dedup-name")?.insertAdjacentHTML(
+                "beforeend", '<span class="keeper-badge">Keep</span>'
+              );
+            }
+          });
+        }
+      });
+
+      loadDedup();
+    </script>
+  </body>
+</html>

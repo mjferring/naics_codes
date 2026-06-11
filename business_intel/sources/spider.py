@@ -250,13 +250,25 @@ def spider_company(conn: sqlite3.Connection, company: sqlite3.Row, max_pages: in
 
         pages_seen += 1
         pages.append(page)
-        findings.extend(findings_from_page(page))
+        new_findings = findings_from_page(page)
 
         for feed_url in page.feeds[:3]:
             try:
-                findings.extend(findings_from_feed(feed_url, page.url))
+                feed_findings = findings_from_feed(feed_url, page.url)
+                new_findings.extend(feed_findings)
+                if verbose and feed_findings:
+                    print(f"  feed    : {feed_url} → {len(feed_findings)} item(s)")
             except (urllib.error.URLError, ET.ParseError, ValueError, UnicodeDecodeError):
                 continue
+
+        if verbose and new_findings:
+            for f in new_findings[:4]:
+                label = f.intel_type.replace("_", " ").title()
+                print(f"  found   : [{label}] {f.title[:80]} (relevance {f.relevance_score:.0f})")
+            if len(new_findings) > 4:
+                print(f"            … +{len(new_findings) - 4} more")
+
+        findings.extend(new_findings)
 
         for link in page.links:
             parsed = urllib.parse.urlparse(link)
@@ -301,9 +313,11 @@ def spider_company(conn: sqlite3.Connection, company: sqlite3.Row, max_pages: in
             ),
         )
         added += cursor.rowcount
-    added += extract_people_from_pages(conn, company["id"], pages)
-    added += extract_locations_from_pages(conn, company, pages)
-    verify_and_improve_fields(conn, company["id"], pages, seed)
+    people_added = extract_people_from_pages(conn, company["id"], pages, verbose=verbose)
+    added += people_added
+    locations_added = extract_locations_from_pages(conn, company, pages, verbose=verbose)
+    added += locations_added
+    verify_and_improve_fields(conn, company["id"], pages, seed, verbose=verbose)
     score, score_grade = score_company(conn, company["id"])
     marketing_score, marketing_grade = score_marketing_readiness(conn, company["id"])
     conn.execute(
@@ -319,11 +333,13 @@ def spider_company(conn: sqlite3.Connection, company: sqlite3.Row, max_pages: in
     return pages_seen, added
 
 
-def extract_people_from_pages(conn: sqlite3.Connection, company_id: int, pages: list[Page]) -> int:
+def extract_people_from_pages(conn: sqlite3.Connection, company_id: int, pages: list[Page], verbose: bool = False) -> int:
     people_added = 0
     for page in pages:
         if not is_people_page(page.url, page.title, page.text):
             continue
+        if verbose:
+            print(f"  people  : scanning {page.url}")
         for person in people_from_html(page.html if hasattr(page, "html") else "", page.text):
             executive_id = upsert_executive_person(
                 conn,
@@ -356,6 +372,10 @@ def extract_people_from_pages(conn: sqlite3.Connection, company_id: int, pages: 
                     page.url,
                 ),
             )
+            if verbose:
+                name = f"{person['first_name']} {person['last_name']}".strip()
+                extras = ", ".join(filter(None, [person.get("title"), person.get("email"), person.get("phone")]))
+                print(f"            ↳ {name}{' — ' + extras if extras else ''}")
             people_added += 1
     return people_added
 
@@ -445,7 +465,7 @@ def dedupe_people(people: list[dict[str, str]]) -> list[dict[str, str]]:
     return list(by_name.values())
 
 
-def verify_and_improve_fields(conn: sqlite3.Connection, company_id: int, pages: list[Page], seed_url: str) -> None:
+def verify_and_improve_fields(conn: sqlite3.Connection, company_id: int, pages: list[Page], seed_url: str, verbose: bool = False) -> None:
     company = conn.execute("SELECT * FROM companies WHERE id = ?", (company_id,)).fetchone()
     if not company or not pages:
         return
@@ -466,21 +486,21 @@ def verify_and_improve_fields(conn: sqlite3.Connection, company_id: int, pages: 
         if company["email"].lower() in visible_emails:
             promote_company_field(conn, company_id, "email", company["email"], 0.86, "company_spider_verification", source_url)
             mark_verification(conn, company_id, "email", "verified", company["email"], 0.86, source_url, "Verified against visible company pages.")
+            if verbose:
+                print(f"  verify  : email ✓ confirmed ({company['email']})")
         elif emails:
             value = emails[0]
             promote_company_field(conn, company_id, "email", value, 0.88, "company_spider_verification", source_url)
             mark_verification(
-                conn,
-                company_id,
-                "email",
-                "verified",
-                value,
-                0.88,
-                source_url,
+                conn, company_id, "email", "verified", value, 0.88, source_url,
                 "Company site published a different email; promoted higher-confidence official-site value.",
             )
+            if verbose:
+                print(f"  verify  : email ↑ updated {company['email']} → {value}")
         else:
             mark_verification(conn, company_id, "email", "unverified", company["email"], 0.65, source_url, "Checked visible company pages.")
+            if verbose:
+                print(f"  verify  : email ? not found on site (keeping {company['email']})")
     elif emails:
         value = emails[0]
         promote_company_field(conn, company_id, "email", value, 0.88, "company_spider_verification", source_url)
@@ -492,29 +512,33 @@ def verify_and_improve_fields(conn: sqlite3.Connection, company_id: int, pages: 
             (company_id, "email", value, 0.68, "company_spider_verification", source_url),
         )
         mark_verification(conn, company_id, "email", "verified", value, 0.88, source_url, "Found on crawled company pages and promoted to official dataset.")
+        if verbose:
+            print(f"  verify  : email + discovered {value}")
     else:
         mark_verification(conn, company_id, "email", "verified_absent", None, 0.58, source_url, "No email found on crawled company pages.")
+        if verbose:
+            print(f"  verify  : email — not found on site")
 
     normalized_phones = {digits_only(phone) for phone in phones}
     if company["phone"]:
         if digits_only(company["phone"]) in normalized_phones:
             mark_verification(conn, company_id, "phone", "verified", company["phone"], 0.86, source_url, "Verified against visible company pages.")
             promote_company_field(conn, company_id, "phone", company["phone"], 0.86, "company_spider_verification", source_url)
+            if verbose:
+                print(f"  verify  : phone ✓ confirmed ({company['phone']})")
         elif phones:
             value = phones[0]
             promote_company_field(conn, company_id, "phone", value, 0.88, "company_spider_verification", source_url)
             mark_verification(
-                conn,
-                company_id,
-                "phone",
-                "verified",
-                value,
-                0.88,
-                source_url,
+                conn, company_id, "phone", "verified", value, 0.88, source_url,
                 "Company site published a different phone; promoted higher-confidence official-site value.",
             )
+            if verbose:
+                print(f"  verify  : phone ↑ updated {company['phone']} → {value}")
         else:
             mark_verification(conn, company_id, "phone", "unverified", company["phone"], 0.65, source_url, "Checked visible company pages.")
+            if verbose:
+                print(f"  verify  : phone ? not found on site (keeping {company['phone']})")
     elif phones:
         value = phones[0]
         promote_company_field(conn, company_id, "phone", value, 0.88, "company_spider_verification", source_url)
@@ -526,14 +550,21 @@ def verify_and_improve_fields(conn: sqlite3.Connection, company_id: int, pages: 
             (company_id, "phone", value, 0.68, "company_spider_verification", source_url),
         )
         mark_verification(conn, company_id, "phone", "verified", value, 0.88, source_url, "Found on crawled company pages and promoted to official dataset.")
+        if verbose:
+            print(f"  verify  : phone + discovered {value}")
     else:
         mark_verification(conn, company_id, "phone", "verified_absent", None, 0.58, source_url, "No phone found on crawled company pages.")
+        if verbose:
+            print(f"  verify  : phone — not found on site")
 
     if company["linkedin_url"]:
         status = "verified" if linkedin and normalize_url(company["linkedin_url"]) == normalize_url(linkedin) else "unverified"
         if status == "verified":
             promote_company_field(conn, company_id, "linkedin_url", company["linkedin_url"], 0.86, "company_spider_verification", source_url)
         mark_verification(conn, company_id, "linkedin_url", status, company["linkedin_url"], 0.86 if status == "verified" else 0.62, source_url, "Checked visible company links.")
+        if verbose:
+            symbol = "✓" if status == "verified" else "?"
+            print(f"  verify  : linkedin {symbol} {status} ({company['linkedin_url'][:60]})")
     elif linkedin:
         promote_company_field(conn, company_id, "linkedin_url", linkedin, 0.88, "company_spider_verification", source_url)
         conn.execute(
@@ -544,6 +575,8 @@ def verify_and_improve_fields(conn: sqlite3.Connection, company_id: int, pages: 
             (company_id, "linkedin_url", linkedin, 0.68, "company_spider_verification", source_url),
         )
         mark_verification(conn, company_id, "linkedin_url", "verified", linkedin, 0.88, source_url, "Found on crawled company pages and promoted to official dataset.")
+        if verbose:
+            print(f"  verify  : linkedin + discovered {linkedin[:60]}")
     else:
         mark_verification(conn, company_id, "linkedin_url", "verified_absent", None, 0.58, source_url, "No LinkedIn link found on crawled company pages.")
 
@@ -1061,7 +1094,7 @@ def child_text(item: ET.Element, tag: str) -> str | None:
     return clean_text(node.text or "") if node is not None and node.text else None
 
 
-def extract_locations_from_pages(conn: sqlite3.Connection, company: sqlite3.Row, pages: list[Page]) -> int:
+def extract_locations_from_pages(conn: sqlite3.Connection, company: sqlite3.Row, pages: list[Page], verbose: bool = False) -> int:
     """Create child company records for additional offices/locations found on company pages."""
     location_pages = [p for p in pages if _is_location_page(p.url, p.title)]
     if not location_pages:
@@ -1107,6 +1140,8 @@ def extract_locations_from_pages(conn: sqlite3.Connection, company: sqlite3.Row,
                 "postal_code": postal,
                 "country": "US",
             }
+            if verbose:
+                print(f"  location: + {street}, {city}, {state} {postal} (from {page.url})")
             child_id = upsert_company(conn, row, source)
             _copy_naics_to_child(conn, company["id"], child_id, source)
             _copy_sic_to_child(conn, company["id"], child_id, source)
